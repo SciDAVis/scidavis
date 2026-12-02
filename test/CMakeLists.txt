@@ -10,6 +10,7 @@ set( SRCS
   "fft.cpp"
   "menus.cpp"
   "arrowMarker.cpp"
+  "applicationWindowBasics.cpp"
   )
 if( NOT WIN32 )
   list( APPEND SRCS
