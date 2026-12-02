@@ -336,10 +336,11 @@ void PythonScript::endStdoutRedirect()
 
 bool PythonScript::setQObject(QObject *val, const char *name)
 {
-    if (!PyDict_Contains(modLocalDict, PYUNICODE_FromString(name)))
-        compiled = notCompiled;
-    return (env()->setQObject(val, name, modLocalDict)
-            && env()->setQObject(val, name, modGlobalDict));
+  EnsureGILState state;
+  if (!PyDict_Contains(modLocalDict, PYUNICODE_FromString(name)))
+    compiled = notCompiled;
+  return (env()->setQObject(val, name, modLocalDict)
+          && env()->setQObject(val, name, modGlobalDict));
 }
 
 bool PythonScript::setInt(int val, const char *name)
