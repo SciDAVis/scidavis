@@ -210,4 +210,24 @@ jobs:
       - name: Testing
         run: |
           cd build
+          # the embedded interpreter can't locate its standard library
+          # (ModuleNotFoundError: encodings) without a Python home
+          export PYTHONHOME=$pythonLocation
           ctest --output-on-failure
+
+      - name: Crash diagnostics
+        if: failure()
+        run: |
+          export PYTHONHOME=$pythonLocation
+          echo "=== Crash reports ==="
+          for f in ~/Library/Logs/DiagnosticReports/* /Library/Logs/DiagnosticReports/*; do
+            [ -f "$f" ] || continue
+            echo "--- $f"
+            head -c 20000 "$f"
+            echo
+          done
+          echo "=== Rerunning a crashing test directly ==="
+          cd build/test
+          ./unittest --gtest_filter=ApplicationWindow3DTest.newPlot3DEmpty || true
+          echo "=== OpenGL / display info ==="
+          system_profiler SPDisplaysDataType || true
