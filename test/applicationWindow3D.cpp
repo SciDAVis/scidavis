@@ -4,6 +4,8 @@
 #include "MultiLayer.h"
 #include <QApplication>
 #include <QDialog>
+#include <QOpenGLContext>
+#include <QOffscreenSurface>
 #include <stdexcept>
 #include "Table.h"
 
@@ -24,6 +26,23 @@ template <class T> int countOf(ApplicationWindow &app)
 class ApplicationWindow3DTest : public ApplicationWindowTest
 {
 protected:
+    /// Qwt3D calls OpenGL directly, which segfaults on macOS when no
+    /// context can be made current (eg CI VMs without a GPU). Linux's
+    /// libGL tolerates this, so only probe on macOS.
+    void SetUp() override
+    {
+#ifdef Q_OS_MACOS
+        QOpenGLContext ctx;
+        QOffscreenSurface surf;
+        surf.create();
+        if (!ctx.create() || !surf.isValid() || !ctx.makeCurrent(&surf)) {
+            GTEST_SKIP() << "No usable OpenGL context available";
+        }
+        ctx.doneCurrent();
+#endif
+        ApplicationWindowTest::SetUp();
+    }
+
     /// table "t3d" with X, Y and Z columns filled with a smooth surface
     Table *makeXYZTable()
     {
