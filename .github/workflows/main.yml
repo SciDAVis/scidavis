@@ -104,7 +104,9 @@ jobs:
       - name: Install Python packages
         if: ${{ matrix.qt_ver == '5.15.2' }}
         run: |
-         pip install sip==5.5.0 pyqt5==5.15.2  PyQt5-sip==12.8.1 numpy
+         # unpinned, so pip picks prebuilt abi3 wheels rather than
+         # building old PyQt5 sdists from source on a new Python
+         pip install pyqt5 PyQt5-sip numpy sip PyQt-builder
 
       - name: Configuring
         run: |
