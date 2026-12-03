@@ -29,7 +29,9 @@ jobs:
 
   MSVC:
     name: MSVC
-    runs-on: windows-latest
+    # Qt 5 headers use stdext::make_checked_array_iterator, which the MSVC
+    # STL shipped with Visual Studio 2026 (windows-latest) no longer provides
+    runs-on: windows-2022
     needs: Release
 
     env:

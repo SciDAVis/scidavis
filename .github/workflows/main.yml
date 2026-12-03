@@ -65,7 +65,9 @@ jobs:
 
   MSVC:
 
-    runs-on: windows-latest
+    # Qt 5 headers use stdext::make_checked_array_iterator, which the MSVC
+    # STL shipped with Visual Studio 2026 (windows-latest) no longer provides
+    runs-on: windows-2022
 
     strategy:
       fail-fast: false
@@ -182,21 +184,23 @@ jobs:
         with:
           submodules: true
 
-      - name: Install Qt
-        uses: jurplel/install-qt-action@v4
+      - name: Setup Python
+        uses: actions/setup-python@v6
         with:
-          version: 5.15.2
-          cache: true
+          python-version: '3.14'
 
+      # The Qt installer (aqtinstall) only provides x86_64 Qt 5 for macOS,
+      # but the runner is arm64, so use Homebrew's native qt@5.
       - name: Install prerequisties
         run: |
-         brew install muparser gsl gl2ps googletest
+         brew install qt@5 muparser gsl gl2ps googletest
          pip install pyqt5 numpy sip PyQt-builder
 
       - name: Configuring
         run: |
           mkdir build && cd build
           cmake .. -DORIGIN_IMPORT=ON -DSCRIPTING_PYTHON=ON -DPython3_ROOT_DIR=$pythonLocation \
+            -DCMAKE_PREFIX_PATH="$(brew --prefix qt@5)" \
             -DBUILD_TESTS=ON
 
       - name: Building
