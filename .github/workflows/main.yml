@@ -212,13 +212,17 @@ jobs:
           cd build
           # the embedded interpreter can't locate its standard library
           # (ModuleNotFoundError: encodings) without a Python home
-          export PYTHONHOME=$pythonLocation
+          # use the real prefix of the interpreter we linked against,
+          # not the toolcache symlink path
+          export PYTHONHOME=$(python3 -c 'import sys; print(sys.prefix)')
+          echo "PYTHONHOME=$PYTHONHOME"
+          ls "$PYTHONHOME/lib"/python3*/encodings/__init__.py
           ctest --output-on-failure
 
       - name: Crash diagnostics
         if: failure()
         run: |
-          export PYTHONHOME=$pythonLocation
+          export PYTHONHOME=$(python3 -c 'import sys; print(sys.prefix)')
           echo "=== Crash reports ==="
           for f in ~/Library/Logs/DiagnosticReports/* /Library/Logs/DiagnosticReports/*; do
             [ -f "$f" ] || continue
