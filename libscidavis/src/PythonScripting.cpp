@@ -233,18 +233,13 @@ PythonScripting::PythonScripting(ApplicationWindow *parent, bool batch)
 #endif
         initscidavis();
 #endif
-        mainmod = PyImport_AddModule("__main__");
       }
-    else
-      {
-        EnsureGILState gstate;
-        mainmod = PyImport_ImportModule("__main__");
-      }
+    EnsureGILState gstate;
+    mainmod = PyImport_AddModule("__main__");
     if (!mainmod) {
       PyErr_Print();
       return;
     }
-    EnsureGILState gstate;
     globals = PyModule_GetDict(mainmod);
     //Py_DECREF(mainmod);
 
