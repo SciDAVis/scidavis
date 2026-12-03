@@ -11,6 +11,7 @@ set( SRCS
   "menus.cpp"
   "arrowMarker.cpp"
   "applicationWindowBasics.cpp"
+  "applicationWindow3D.cpp"
   )
 if( NOT WIN32 )
   list( APPEND SRCS
