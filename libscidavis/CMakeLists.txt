@@ -366,8 +366,12 @@ target_link_libraries( libscidavis
   Qt5::PrintSupport
   Qt5::OpenGL
   Qt5::Svg
-  m
   )
+
+# MSVC has no separate math library (it would be searched for as m.lib)
+if( NOT MSVC )
+  target_link_libraries( libscidavis m )
+endif()
 
 target_include_directories( libscidavis PUBLIC ${MUPARSER_INCLUDE_DIR} )
 
