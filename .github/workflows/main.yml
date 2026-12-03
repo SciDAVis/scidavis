@@ -78,6 +78,10 @@ jobs:
 
     name: MSVC_Qt_${{ matrix.qt_ver }}
 
+    env:
+      # vcpkg is preinstalled on the Windows runner images
+      VCPKG_ROOT: C:\vcpkg
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -90,13 +94,9 @@ jobs:
           version: ${{ matrix.qt_ver }}
           cache: true
 
-      - uses: lukka/run-vcpkg@v6
-        with:
-          vcpkgGitCommitId: 50ea8c0ab7aca3bb9245bba7fc877ad2f2a4464c
-          setupOnly: true
       - name: Install VCPKG packages
         run: |
-          Add-Content ${{ env.VCPKG_ROOT }}\triplets\x64-windows.cmake "set(VCPKG_BUILD_TYPE release)" 
+          Add-Content ${{ env.VCPKG_ROOT }}\triplets\x64-windows.cmake "set(VCPKG_BUILD_TYPE release)"
           ${{ env.VCPKG_ROOT }}\vcpkg install zlib gsl muparser opengl gl2ps gtest --triplet x64-windows
 
       - name: Install Python packages
