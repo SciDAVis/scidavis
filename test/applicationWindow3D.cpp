@@ -1,6 +1,10 @@
 #include "ApplicationWindowTest.h"
 #include "Graph3D.h"
 #include "Matrix.h"
+#include "MultiLayer.h"
+#include <QApplication>
+#include <QDialog>
+#include <stdexcept>
 #include "Table.h"
 
 #include "utils.h"
@@ -241,4 +245,165 @@ TEST_F(ApplicationWindow3DTest, plot3DMatrixStyles)
     activateSubWindow(t);
     plot3DWireframe();
     EXPECT_EQ(before, countOf<Graph3D>(*this));
+}
+
+// ---- dialog-driven paths. CloseDialog presses Return on any dialog opened within a second, which
+// ---- accepts the dialog with its default values.
+
+TEST_F(ApplicationWindow3DTest, add3DDataDialog)
+{
+    makeXYZTable();
+    auto p = newPlot3D();
+    ASSERT_TRUE(p);
+    activateSubWindow(p);
+    EXPECT_FALSE(p->hasData());
+    {
+        CloseDialog cd;
+        add3DData();
+    }
+    EXPECT_TRUE(p->hasData());
+}
+
+TEST_F(ApplicationWindow3DTest, add3DDataWithoutZColumns)
+{
+    // a table exists, but no column has the Z designation: this raises a (critical) error
+    auto t = newTable("noz", 3, 2);
+    t->setColPlotDesignation(0, SciDAVis::X);
+    t->setColPlotDesignation(1, SciDAVis::Y);
+    EXPECT_THROW(add3DData(), std::runtime_error);
+}
+
+TEST_F(ApplicationWindow3DTest, change3DDataDialog)
+{
+    auto t = makeXYZTable();
+    auto p = dataPlotXYZ(t, "z", Graph3D::Scatter);
+    ASSERT_TRUE(p);
+    activateSubWindow(p);
+    {
+        CloseDialog cd;
+        change3DData();
+    }
+    EXPECT_TRUE(p->hasData());
+    EXPECT_EQ(QString("t3d_x(X),t3d_y(Y),t3d_z(Z)"), p->formula());
+}
+
+TEST_F(ApplicationWindow3DTest, add3DMatrixPlotDialog)
+{
+    auto m = makeMatrix("m3d");
+    auto p = newPlot3D();
+    ASSERT_TRUE(p);
+    activateSubWindow(p);
+    EXPECT_FALSE(p->matrix());
+    {
+        CloseDialog cd;
+        add3DMatrixPlot();
+    }
+    EXPECT_EQ(m, p->matrix());
+}
+
+TEST_F(ApplicationWindow3DTest, change3DMatrixDialog)
+{
+    auto m1 = makeMatrix("m1");
+    makeMatrix("m2");
+    auto p = newPlot3D();
+    ASSERT_TRUE(p);
+    activateSubWindow(p);
+    insert3DMatrixPlot("m1");
+    ASSERT_EQ(m1, p->matrix());
+    {
+        // the dialog preselects the plot's current matrix, so accepting keeps it
+        CloseDialog cd;
+        change3DMatrix();
+    }
+    EXPECT_EQ(m1, p->matrix());
+}
+
+TEST_F(ApplicationWindow3DTest, newSurfacePlotDialog)
+{
+    // the dialog needs a function; seed the function history so the default entry is valid
+    updateSurfaceFuncList("x*y");
+    EXPECT_EQ(0, countOf<Graph3D>(*this));
+    {
+        CloseDialog cd;
+        newSurfacePlot();
+    }
+    ASSERT_EQ(1, countOf<Graph3D>(*this));
+    for (auto i : windowsList())
+        if (auto p = dynamic_cast<Graph3D *>(i)) {
+            EXPECT_TRUE(p->hasData());
+            EXPECT_EQ(QString("x*y"), p->formula());
+        }
+}
+
+TEST_F(ApplicationWindow3DTest, editSurfacePlotDialog)
+{
+    // SurfaceDialog::setFunction overwrites the current combo entry, which only exists if the
+    // function history is not empty
+    updateSurfaceFuncList("x*y");
+    auto p = newPlot3D("sin(x*y)", -2, 2, -2, 2, -1, 1);
+    ASSERT_TRUE(p);
+    activateSubWindow(p);
+    {
+        CloseDialog cd;
+        editSurfacePlot();
+    }
+    EXPECT_TRUE(p->hasData());
+    EXPECT_EQ(QString("sin(x*y)"), p->formula());
+    EXPECT_EQ(1, countOf<Graph3D>(*this));
+}
+
+TEST_F(ApplicationWindow3DTest, editSurfacePlotOnPlotWithoutData)
+{
+    updateSurfaceFuncList("x+y");
+    auto p = newPlot3D();
+    ASSERT_TRUE(p);
+    activateSubWindow(p);
+    {
+        CloseDialog cd;
+        editSurfacePlot();
+    }
+    EXPECT_TRUE(p->hasData());
+    EXPECT_EQ(QString("x+y"), p->formula());
+}
+
+TEST_F(ApplicationWindow3DTest, editSurfacePlotNoActive3DPlot)
+{
+    // no dialog is opened, so this returns immediately
+    auto t = newTable("other", 2, 2);
+    activateSubWindow(t);
+    editSurfacePlot();
+    EXPECT_EQ(0, countOf<Graph3D>(*this));
+}
+
+TEST_F(ApplicationWindow3DTest, updateMatrixPlotsRefreshes3DPlot)
+{
+    auto m = makeMatrix("m3d");
+    auto p = openMatrixPlot3D("matPlot", "matrix<m3d>", 0, 4, 0, 4, 0, 16);
+    ASSERT_TRUE(p);
+    m->setCell(2, 2, 100);
+    updateMatrixPlots(m);
+    EXPECT_EQ(m, p->matrix());
+    EXPECT_TRUE(p->hasData());
+    // null argument is ignored
+    updateMatrixPlots(nullptr);
+}
+
+TEST_F(ApplicationWindow3DTest, matrixSpectrogramUpdateAndRemove)
+{
+    auto m = makeMatrix("m3d");
+    auto ml = plotSpectrogram(m, Graph::ColorMap);
+    ASSERT_TRUE(ml);
+    ASSERT_EQ(1, ml->layers());
+    auto g = ml->layer(1);
+    ASSERT_TRUE(g);
+    EXPECT_EQ(1, g->curves());
+
+    // updating must keep the spectrogram
+    m->setCell(1, 1, 50);
+    updateMatrixPlots(m);
+    EXPECT_EQ(1, g->curves());
+
+    // removing the matrix's 3D plots also removes its spectrograms from 2D layers
+    remove3DMatrixPlots(m);
+    EXPECT_EQ(0, g->curves());
 }
