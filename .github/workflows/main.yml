@@ -41,7 +41,7 @@ jobs:
       - name: Configuring
         run: |
           mkdir build && cd build
-          cmake .. -DSEARCH_FOR_UPDATES=OFF -DDOWNLOAD_LINKS=OFF -DORIGIN_IMPORT=ON -DSCRIPTING_PYTHON=ON \
+          cmake .. -DORIGIN_IMPORT=ON -DSCRIPTING_PYTHON=ON \
             -DBUILD_TESTS=ON
 
       - name: Building
