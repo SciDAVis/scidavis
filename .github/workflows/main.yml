@@ -22,10 +22,6 @@ jobs:
 
       - name: Install prerequisties
         run: |
-#          wget http://download.opensuse.org/repositories/home:hpcoder1/xUbuntu_${{ matrix.ubuntu_ver }}/Release.key
-#          sudo apt-key add - < Release.key
-#          sudo add-apt-repository -y \
-#            'deb http://download.opensuse.org/repositories/home:/hpcoder1/xUbuntu_${{ matrix.ubuntu_ver }}/ /'
           sudo apt install -y --no-install-recommends \
             qtbase5-dev \
             qttools5-dev \
@@ -38,14 +34,6 @@ jobs:
             libgtest-dev \
             python3-numpy \
             xvfb
-
-      - name: Build and Install GTest
-        if: matrix.ubuntu_ver == 18.04
-        run: |
-          mkdir gtest && cd gtest
-          cmake /usr/src/googletest
-          make -j$(nproc)
-          sudo make install
 
       - name: Configuring
         run: |
