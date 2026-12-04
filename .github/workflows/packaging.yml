@@ -14,7 +14,7 @@ jobs:
       upload_url: ${{ steps.create_release.outputs.upload_url }}
 
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v4
       - name: Create Release
         id: create_release
         uses: actions/create-release@v1
@@ -29,32 +29,27 @@ jobs:
 
   MSVC:
     name: MSVC
-    runs-on: windows-latest
+    # Qt 5 headers use stdext::make_checked_array_iterator, which the MSVC
+    # STL shipped with Visual Studio 2026 (windows-latest) no longer provides
+    runs-on: windows-2022
     needs: Release
+
+    env:
+      # vcpkg is preinstalled on the Windows runner images
+      VCPKG_ROOT: C:\vcpkg
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v2
+        uses: actions/checkout@v4
         with:
           submodules: true
 
-      - name: Cache Qt
-        id: cache-qt
-        uses: actions/cache@v1
-        with:
-          path: ../Qt
-          key: ${{ runner.os }}-QtCache
-
       - name: Install Qt
-        uses: jurplel/install-qt-action@v2
+        uses: jurplel/install-qt-action@v4
         with:
           version: 5.15.2
-          cached: ${{ steps.cache-qt.outputs.cache-hit }}
+          cache: true
 
-      - uses: lukka/run-vcpkg@v6
-        with:
-          vcpkgGitCommitId: 50ea8c0ab7aca3bb9245bba7fc877ad2f2a4464c
-          setupOnly: true
       - name: Install VCPKG packages
         run: |
           Add-Content ${{ env.VCPKG_ROOT }}\triplets\x64-windows.cmake "set(VCPKG_BUILD_TYPE release)"

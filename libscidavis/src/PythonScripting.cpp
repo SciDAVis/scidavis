@@ -60,6 +60,7 @@ typedef struct _traceback
 #include "PythonScript.h"
 #include "PythonScripting.h"
 #include "ApplicationWindow.h"
+#include "EnsureGILState.h"
 
 #include <QObject>
 #include <QStringList>
@@ -209,17 +210,8 @@ PythonScripting::PythonScripting(ApplicationWindow *parent, bool batch)
     math = NULL;
     sys = NULL;
     d_initialized = false;
-    if (Py_IsInitialized()) {
-        //		PyEval_AcquireLock();
-        mainmod = PyImport_ImportModule("__main__");
-        if (!mainmod) {
-            PyErr_Print();
-            //			PyEval_ReleaseLock();
-            return;
-        }
-        globals = PyModule_GetDict(mainmod);
-        Py_DECREF(mainmod);
-    } else {
+    if (!Py_IsInitialized())
+      {
         // if we need to bundle Python libraries with the executable,
         // specify the library location here
 #ifdef PYTHONHOME
@@ -231,8 +223,21 @@ PythonScripting::PythonScripting(ApplicationWindow *parent, bool batch)
 #endif
         Py_Initialize();
         if (!Py_IsInitialized())
-            return;
-
+          return;
+        EnsureGILState gstate;
+#if defined(_WIN32) && PY_VERSION_HEX >= 0x03080000
+        // Since Python 3.8, DLLs that extension modules depend on (eg numpy's
+        // BLAS libraries) are no longer searched for on PATH. Add the PATH
+        // entries explicitly so imports like numpy work from the embedded interpreter.
+        PyRun_SimpleString("import os\n"
+                           "for _p in os.environ.get('PATH', '').split(os.pathsep):\n"
+                           "    if _p and os.path.isdir(_p):\n"
+                           "        try:\n"
+                           "            os.add_dll_directory(_p)\n"
+                           "        except OSError:\n"
+                           "            pass\n"
+                           "del _p\n");
+#endif
 #if PY_MAJOR_VERSION < 3
 #ifdef SIP_STATIC_MODULE
         initsip();
@@ -241,18 +246,23 @@ PythonScripting::PythonScripting(ApplicationWindow *parent, bool batch)
 #endif
         initscidavis();
 #endif
-        mainmod = PyImport_AddModule("__main__");
-        if (!mainmod) {
-            //			PyEval_ReleaseLock();
-            PyErr_Print();
-            return;
-        }
-        globals = PyModule_GetDict(mainmod);
+      }
+    EnsureGILState gstate;
+    mainmod = PyImport_AddModule("__main__");
+    if (!mainmod) {
+      PyErr_Print();
+      return;
+    }
+    globals = PyModule_GetDict(mainmod);
+    //Py_DECREF(mainmod);
+
+    if (!mainmod) {
+      PyErr_Print();
+      return;
     }
 
     if (!globals) {
         PyErr_Print();
-        //		PyEval_ReleaseLock();
         return;
     }
     Py_INCREF(globals);
@@ -284,7 +294,6 @@ PythonScripting::PythonScripting(ApplicationWindow *parent, bool batch)
     } else
         PyErr_Print();
 
-    //	PyEval_ReleaseLock();
     d_initialized = true;
 }
 
@@ -301,8 +310,8 @@ bool PythonScripting::initialize()
 {
     if (!d_initialized)
         return false;
-    //	PyEval_AcquireLock();
-
+    EnsureGILState gstate;
+    
     if (!d_parent->batchMode()) {
         // Redirect output to the print(const QString&) signal.
         // Also see method write(const QString&) and Python documentation on
@@ -328,7 +337,6 @@ bool PythonScripting::initialize()
     if (!initialized)
         initialized = loadInitFile("scidavisrc");
 
-    //	PyEval_ReleaseLock();
     return true;
 }
 
@@ -470,13 +478,14 @@ const QStringList PythonScripting::mathFunctions() const
 
 const QString PythonScripting::mathFunctionDoc(const QString &name) const
 {
-    PyObject *mathf = PyDict_GetItemString(math, name.toLocal8Bit()); // borrowed
-    if (!mathf)
-        return "";
-    PyObject *pydocstr = PyObject_GetAttrString(mathf, "__doc__"); // new
-    QString qdocstr = PYUNICODE_AsUTF8(pydocstr);
-    Py_XDECREF(pydocstr);
-    return qdocstr;
+  EnsureGILState state;
+  PyObject *mathf = PyDict_GetItemString(math, name.toLocal8Bit()); // borrowed
+  if (!mathf)
+    return "";
+  PyObject *pydocstr = PyObject_GetAttrString(mathf, "__doc__"); // new
+  QString qdocstr = PYUNICODE_AsUTF8(pydocstr);
+  Py_XDECREF(pydocstr);
+  return qdocstr;
 }
 
 const QStringList PythonScripting::fileExtensions() const

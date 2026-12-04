@@ -26,7 +26,13 @@ find_package(Qt5Core REQUIRED)
 # the windeployqt binary
 get_target_property(_qmake_executable Qt5::qmake IMPORTED_LOCATION)
 get_filename_component(_qt_bin_dir "${_qmake_executable}" DIRECTORY)
-find_program(WINDEPLOYQT_EXECUTABLE windeployqt HINTS "${_qt_bin_dir}")
+# MSYS2 installs the Qt5 tools with a -qt5 suffix (windeployqt-qt5)
+find_program(WINDEPLOYQT_EXECUTABLE NAMES windeployqt windeployqt-qt5 HINTS "${_qt_bin_dir}")
+if(NOT WINDEPLOYQT_EXECUTABLE)
+    # not fatal at configure time: only needed when deploying a target
+    message(WARNING "windeployqt not found in ${_qt_bin_dir}; "
+        "Qt runtime deployment will be skipped")
+endif()
 
 # Running this with MSVC 2015 requires CMake 3.6+
 if((MSVC_VERSION VERSION_EQUAL 1900 OR MSVC_VERSION VERSION_GREATER 1900)
@@ -38,52 +44,57 @@ endif()
 # build and install the Qt runtime to the specified directory
 function(windeployqt target directory)
 
-    # Run windeployqt immediately after build
-    add_custom_command(TARGET ${target} POST_BUILD
-        COMMAND "${CMAKE_COMMAND}" -E
-            env PATH="${_qt_bin_dir}" "${WINDEPLOYQT_EXECUTABLE}"
-                --verbose 0
-                --no-compiler-runtime
-                --no-angle
-                --no-opengl-sw
-                \"$<TARGET_FILE:${target}>\"
-    )
-
-    # install(CODE ...) doesn't support generator expressions, but
-    # file(GENERATE ...) does - store the path in a file
-    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${target}_$<CONFIG>_path"
-        CONTENT "$<TARGET_FILE:${target}>"
-    )
-
-    # Before installation, run a series of commands that copy each of the Qt
-    # runtime files to the appropriate directory for installation
-    install(CODE
-        "
-        file(READ \"${CMAKE_CURRENT_BINARY_DIR}/${target}_\$<CONFIG>_path\" _file)
-        execute_process(
-            COMMAND \"${CMAKE_COMMAND}\" -E
-                env PATH=\"${_qt_bin_dir}\" \"${WINDEPLOYQT_EXECUTABLE}\"
-                    --dry-run
+    if(WINDEPLOYQT_EXECUTABLE)
+        # Run windeployqt immediately after build
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E
+                env PATH="${_qt_bin_dir}" "${WINDEPLOYQT_EXECUTABLE}"
+                    --verbose 0
                     --no-compiler-runtime
                     --no-angle
                     --no-opengl-sw
-                    --list mapping
-                    \${_file}
-            OUTPUT_VARIABLE _output
-            OUTPUT_STRIP_TRAILING_WHITESPACE
+                    \"$<TARGET_FILE:${target}>\"
         )
-        separate_arguments(_files WINDOWS_COMMAND \${_output})
-        while(_files)
-            list(GET _files 0 _src)
-            list(GET _files 1 _dest)
+
+        # install(CODE ...) doesn't support generator expressions, but
+        # file(GENERATE ...) does - store the path in a file
+        file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${target}_$<CONFIG>_path"
+            CONTENT "$<TARGET_FILE:${target}>"
+        )
+
+        # Before installation, run a series of commands that copy each of the Qt
+        # runtime files to the appropriate directory for installation
+        install(CODE
+            "
+            file(READ \"${CMAKE_CURRENT_BINARY_DIR}/${target}_\$<CONFIG>_path\" _file)
             execute_process(
                 COMMAND \"${CMAKE_COMMAND}\" -E
-                    copy \${_src} \"\${CMAKE_INSTALL_PREFIX}/${directory}/\${_dest}\"
+                    env PATH=\"${_qt_bin_dir}\" \"${WINDEPLOYQT_EXECUTABLE}\"
+                        --dry-run
+                        --no-compiler-runtime
+                        --no-angle
+                        --no-opengl-sw
+                        --list mapping
+                        \${_file}
+                OUTPUT_VARIABLE _output
+                OUTPUT_STRIP_TRAILING_WHITESPACE
             )
-            list(REMOVE_AT _files 0 1)
-        endwhile()
-        "
-    )
+            separate_arguments(_files WINDOWS_COMMAND \${_output})
+            while(_files)
+                list(GET _files 0 _src)
+                list(GET _files 1 _dest)
+                execute_process(
+                    COMMAND \"${CMAKE_COMMAND}\" -E
+                        copy \${_src} \"\${CMAKE_INSTALL_PREFIX}/${directory}/\${_dest}\"
+                )
+                list(REMOVE_AT _files 0 1)
+            endwhile()
+            "
+        )
+    else()
+        message(WARNING "windeployqt not available: not deploying Qt runtime for ${target}")
+        install(CODE "message(FATAL_ERROR \"windeployqt is required to deploy the Qt runtime for ${target}\")")
+    endif()
 
     # windeployqt doesn't work correctly with the system runtime libraries,
     # so we fall back to one of CMake's own modules for copying them over

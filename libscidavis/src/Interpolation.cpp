@@ -127,7 +127,7 @@ void Interpolation::calculateOutputData(std::vector<double>& x, std::vector<doub
     gsl_interp_accel_free(acc);
 }
 
-bool Interpolation::isDataAcceptable()
+bool Interpolation::isDataAcceptable() const
 {
     // GSL interpolation routines fail with division by zero on such data
     for (unsigned i = 1; i < d_x.size(); i++)

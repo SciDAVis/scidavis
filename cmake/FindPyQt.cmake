@@ -27,7 +27,18 @@ execute_process(
   OUTPUT_STRIP_TRAILING_WHITESPACE
   )
 
-set( _PyQt_HINTS 
+# the directory the PyQt5 package was actually imported from. Distributions
+# (eg Debian/Ubuntu's /usr/lib/python3/dist-packages) don't necessarily
+# install it in the site directories CMake reports.
+execute_process(
+  COMMAND ${Python3_EXECUTABLE} -c "import os, sys, PyQt5; sys.stdout.write(os.path.dirname(os.path.dirname(PyQt5.__file__)))"
+  OUTPUT_VARIABLE _PyQt_PARENT_DIR
+  OUTPUT_STRIP_TRAILING_WHITESPACE
+  ERROR_QUIET
+  )
+
+set( _PyQt_HINTS
+  "${_PyQt_PARENT_DIR}"
   "${_Python3_PREFIX}/share/python3-sip"
   "${_Python3_PREFIX}/share/sip"
   "${Python3_SITELIB}"
