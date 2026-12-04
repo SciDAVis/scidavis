@@ -93,6 +93,7 @@ function(windeployqt target directory)
         )
     else()
         message(WARNING "windeployqt not available: not deploying Qt runtime for ${target}")
+        install(CODE "message(FATAL_ERROR \"windeployqt is required to deploy the Qt runtime for ${target}\")")
     endif()
 
     # windeployqt doesn't work correctly with the system runtime libraries,
