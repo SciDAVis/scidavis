@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ubuntu_ver: [26.04]
+        ubuntu_ver: [24.04]
 
     name: ubuntu-${{ matrix.ubuntu_ver }}
 
