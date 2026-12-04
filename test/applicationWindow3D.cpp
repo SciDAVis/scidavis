@@ -23,6 +23,16 @@ template <class T> int countOf(ApplicationWindow &app)
 }
 }
 
+// test/main.cpp can only replace the QMessageBox static methods (to count warnings and turn
+// critical errors into exceptions) on non-Windows platforms. On Windows the real, modal message
+// box would be shown and block the test, so skip tests that rely on a message box being raised.
+#ifdef _WIN32
+#define SKIP_IF_NO_MESSAGEBOX_STUB() \
+    GTEST_SKIP() << "QMessageBox is not stubbed on Windows; it would block"
+#else
+#define SKIP_IF_NO_MESSAGEBOX_STUB() (void)0
+#endif
+
 class ApplicationWindow3DTest : public ApplicationWindowTest
 {
 protected:
@@ -162,6 +172,7 @@ TEST_F(ApplicationWindow3DTest, openMatrixPlot3D)
 
 TEST_F(ApplicationWindow3DTest, add3DDataWithoutTablesWarns)
 {
+    SKIP_IF_NO_MESSAGEBOX_STUB();
     unsigned prev = numWarnings;
     add3DData();
     EXPECT_EQ(prev + 1, numWarnings);
@@ -170,6 +181,7 @@ TEST_F(ApplicationWindow3DTest, add3DDataWithoutTablesWarns)
 
 TEST_F(ApplicationWindow3DTest, add3DMatrixPlotWithoutMatricesWarns)
 {
+    SKIP_IF_NO_MESSAGEBOX_STUB();
     unsigned prev = numWarnings;
     add3DMatrixPlot();
     EXPECT_EQ(prev + 1, numWarnings);
@@ -285,6 +297,7 @@ TEST_F(ApplicationWindow3DTest, add3DDataDialog)
 
 TEST_F(ApplicationWindow3DTest, add3DDataWithoutZColumns)
 {
+    SKIP_IF_NO_MESSAGEBOX_STUB();
     // a table exists, but no column has the Z designation: this raises a (critical) error
     auto t = newTable("noz", 3, 2);
     t->setColPlotDesignation(0, SciDAVis::X);
