@@ -33,6 +33,7 @@ jobs:
             python3-pyqt5 \
             libgtest-dev \
             python3-numpy \
+            python3-pyqtbuild \
             python3-sip-dev \
             sip-tools \
             xvfb
