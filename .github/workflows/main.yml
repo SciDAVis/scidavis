@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ubuntu_ver: [24.04]
+        ubuntu_ver: [26.04]
 
     name: ubuntu-${{ matrix.ubuntu_ver }}
 
@@ -22,10 +22,10 @@ jobs:
 
       - name: Install prerequisties
         run: |
-          wget http://download.opensuse.org/repositories/home:hpcoder1/xUbuntu_${{ matrix.ubuntu_ver }}/Release.key
-          sudo apt-key add - < Release.key
-          sudo add-apt-repository -y \
-            'deb http://download.opensuse.org/repositories/home:/hpcoder1/xUbuntu_${{ matrix.ubuntu_ver }}/ /'
+#          wget http://download.opensuse.org/repositories/home:hpcoder1/xUbuntu_${{ matrix.ubuntu_ver }}/Release.key
+#          sudo apt-key add - < Release.key
+#          sudo add-apt-repository -y \
+#            'deb http://download.opensuse.org/repositories/home:/hpcoder1/xUbuntu_${{ matrix.ubuntu_ver }}/ /'
           sudo apt install -y --no-install-recommends \
             qtbase5-dev \
             qttools5-dev \
@@ -33,7 +33,6 @@ jobs:
             libqt5opengl5-dev \
             libmuparser-dev \
             libgsl-dev \
-            libqwt5-qt5-dev \
             pyqt5-dev \
             python3-pyqt5 \
             libgtest-dev \
