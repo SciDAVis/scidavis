@@ -2,6 +2,7 @@
 #include "Graph3D.h"
 #include "Matrix.h"
 #include "MultiLayer.h"
+#include "Spectrogram.h"
 #include <QApplication>
 #include <QDialog>
 #include <QOpenGLContext>
@@ -414,10 +415,19 @@ TEST_F(ApplicationWindow3DTest, updateMatrixPlotsRefreshes3DPlot)
     auto m = makeMatrix("m3d");
     auto p = openMatrixPlot3D("matPlot", "matrix<m3d>", 0, 4, 0, 4, 0, 16);
     ASSERT_TRUE(p);
+    // the plotted z range follows the matrix values: the maximum is i*j = 16 at (4,4)
+    auto zMax = [&]() {
+        double lo, hi;
+        p->sp->coordinates()->axes[Qwt3D::Z1].limits(lo, hi);
+        return hi;
+    };
+    EXPECT_DOUBLE_EQ(16, zMax());
     m->setCell(2, 2, 100);
     updateMatrixPlots(m);
     EXPECT_EQ(m, p->matrix());
     EXPECT_TRUE(p->hasData());
+    // the new value at (2,2) is now the plotted maximum
+    EXPECT_DOUBLE_EQ(100, zMax());
     // null argument is ignored
     updateMatrixPlots(nullptr);
 }
@@ -431,11 +441,16 @@ TEST_F(ApplicationWindow3DTest, matrixSpectrogramUpdateAndRemove)
     auto g = ml->layer(1);
     ASSERT_TRUE(g);
     EXPECT_EQ(1, g->curves());
+    auto sg = dynamic_cast<Spectrogram *>(g->plotItem(0));
+    ASSERT_TRUE(sg);
+    EXPECT_EQ(m, sg->matrix());
+    EXPECT_DOUBLE_EQ(16, sg->data().range().maxValue());
 
-    // updating must keep the spectrogram
+    // updating must keep the spectrogram, and refresh its data
     m->setCell(1, 1, 50);
     updateMatrixPlots(m);
     EXPECT_EQ(1, g->curves());
+    EXPECT_DOUBLE_EQ(50, sg->data().range().maxValue());
 
     // removing the matrix's 3D plots also removes its spectrograms from 2D layers
     remove3DMatrixPlots(m);
