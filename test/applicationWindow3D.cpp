@@ -207,6 +207,8 @@ TEST_F(ApplicationWindow3DTest, insertNew3DDataIntoActivePlot)
     ASSERT_TRUE(p);
     EXPECT_FALSE(p->hasData());
     activateSubWindow(p);
+    insertNew3DData("missingTable_z");
+    EXPECT_FALSE(p->hasData());
     insertNew3DData("t3d_z");
     EXPECT_TRUE(p->hasData());
 }
