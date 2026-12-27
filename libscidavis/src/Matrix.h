@@ -39,7 +39,8 @@
 #include "MyWidget.h"
 #include "ScriptingEnv.h"
 #include "Script.h"
-#include <qwt_double_rect.h>
+#include <QRectF>
+#include <QPointer>
 #include "future/matrix/future_Matrix.h"
 #include "future/matrix/MatrixView.h"
 
@@ -53,14 +54,14 @@ class Matrix : public MatrixView, public scripted
     Q_OBJECT
 
 public:
-    future::Matrix *d_future_matrix;
+    QPointer<future::Matrix> d_future_matrix; // gone before its window when Undo forgets it
 
     //! Return the window name
-    virtual QString name() { return d_future_matrix->name(); }
+    virtual QString name() { return d_future_matrix ? d_future_matrix->name() : QString(); }
     //! Set the window name
     virtual void setName(const QString &s) { d_future_matrix->setName(s); }
     //! Return the window label
-    virtual QString windowLabel() { return d_future_matrix->comment(); }
+    virtual QString windowLabel() { return d_future_matrix ? d_future_matrix->comment() : QString(); }
     //! Set the window label
     virtual void setWindowLabel(const QString &s)
     {
@@ -213,6 +214,7 @@ public slots:
     void setFormula(const QString &s);
 
     //! Format the matrix format in a string to save it in a template file
+    void restore(const QStringList &lst) override; // of a template
     QString saveAsTemplate(const QString &info);
 
     //! Return a string to save the matrix in a project file (\<matrix\> section)
@@ -271,9 +273,9 @@ public slots:
     double yEnd() { return d_future_matrix->yEnd(); };
 
     //! Returns the bounding rect of the matrix coordinates
-    QwtDoubleRect boundingRect()
+    QRectF boundingRect()
     {
-        return QwtDoubleRect(xStart(), yStart(), xEnd() - xStart(), yEnd() - yStart()).normalized();
+        return QRectF(xStart(), yStart(), xEnd() - xStart(), yEnd() - yStart()).normalized();
     };
     //! Set the X and Y coordinate intervals
     void setCoordinates(double xs, double xe, double ys, double ye);

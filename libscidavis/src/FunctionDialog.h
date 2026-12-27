@@ -31,6 +31,8 @@
 
 #include "Graph.h"
 
+#include <QPointer>
+
 class QStackedWidget;
 class QWidget;
 class QLineEdit;
@@ -89,14 +91,14 @@ public slots:
     void insertParamFunctionsList(const QStringList &xList, const QStringList &yList);
     void insertPolarFunctionsList(const QStringList &rList, const QStringList &thetaList);
     void clearList();
-    void setGraph(Graph *g) { graph = g; };
+    void setGraph(Graph *g);
 
 signals:
     void clearParamFunctionsList();
     void clearPolarFunctionsList();
 
 private:
-    Graph *graph;
+    QPointer<Graph> graph;
     int curveID;
 };
 

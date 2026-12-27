@@ -48,6 +48,8 @@ public:
     ~PythonScript();
 
     void write(const QString &text) { emit print(text); }
+    void flush() { }
+    bool isatty() { return false; }
 
 public slots:
     bool compile(bool for_eval = true) override;
@@ -63,8 +65,9 @@ private:
     void beginStdoutRedirect();
     void endStdoutRedirect();
 
-    PyObject *PyCode, *modLocalDict, *modGlobalDict, *stdoutSave, *stderrSave;
-    bool isFunction, hasOldGlobals;
+    PyObject *PyCode = nullptr, *modLocalDict = nullptr, *modGlobalDict = nullptr,
+             *stdoutSave = nullptr, *stderrSave = nullptr;
+    bool isFunction = false, isExpression = false, hasOldGlobals = false;
 };
 
 #endif

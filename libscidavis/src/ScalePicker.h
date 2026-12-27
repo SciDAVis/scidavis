@@ -28,8 +28,8 @@
  ***************************************************************************/
 #include <QObject>
 
-class QRect;
-class QPoint;
+#include <QRect>
+#include <QPoint>
 class QwtPlot;
 class QwtScaleWidget;
 class Graph;

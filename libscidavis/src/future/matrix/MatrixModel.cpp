@@ -32,7 +32,9 @@
 #include "matrix/MatrixModel.h"
 #include <QString>
 #include <QBrush>
+#include <QApplication>
 #include <QColor>
+#include <QPalette>
 
 MatrixModel::MatrixModel(future::Matrix *matrix) : QAbstractItemModel(0), d_matrix(matrix)
 {
@@ -65,9 +67,14 @@ Qt::ItemFlags MatrixModel::flags(const QModelIndex &index) const
         return Qt::ItemIsEnabled;
 }
 
+static bool darkTheme()
+{
+    return QApplication::palette().color(QPalette::Base).lightness() < 128;
+}
+
 QVariant MatrixModel::data(const QModelIndex &index, int role) const
 {
-    if (!index.isValid())
+    if (!index.isValid() || !d_matrix)
         return QVariant();
 
     int row = index.row();
@@ -78,9 +85,10 @@ QVariant MatrixModel::data(const QModelIndex &index, int role) const
     case Qt::EditRole:
     case Qt::DisplayRole:
         return QVariant(d_matrix->text(row, col));
-    case Qt::BackgroundRole:
-        return QVariant(QBrush(
-                QColor(0xff, 0xff, 0x77))); // yellow color to distinguish a matrix from a table
+    case Qt::BackgroundRole: // a tint that tells a matrix from a table (pale yellow, dim olive on dark)
+        return QVariant(QBrush(darkTheme() ? QColor(0x4a, 0x46, 0x22) : QColor(0xff, 0xff, 0x77)));
+    case Qt::ForegroundRole:
+        return QVariant(QBrush(darkTheme() ? QColor(0xee, 0xee, 0xe0) : QColor(Qt::black)));
     }
 
     return QVariant();
@@ -88,6 +96,8 @@ QVariant MatrixModel::data(const QModelIndex &index, int role) const
 
 QVariant MatrixModel::headerData(int section, Qt::Orientation orientation, int role) const
 {
+    if (!d_matrix)
+        return QVariant();
     QString result;
     switch (orientation) {
     case Qt::Horizontal:
@@ -115,8 +125,7 @@ QVariant MatrixModel::headerData(int section, Qt::Orientation orientation, int r
             double step = 0.0;
             if (d_matrix->rowCount() > 1)
                 step = diff / double(d_matrix->rowCount() - 1);
-            // TODO: implement decent double == 0 check
-            if (diff < 1e-10)
+            if (qAbs(diff) < 1e-10)
                 result += QLocale().toString(d_matrix->yStart(), d_matrix->numericFormat(),
                                              d_matrix->displayedDigits());
             else
@@ -134,24 +143,26 @@ QVariant MatrixModel::headerData(int section, Qt::Orientation orientation, int r
 int MatrixModel::rowCount(const QModelIndex &parent) const
 {
     Q_UNUSED(parent)
-    return d_matrix->rowCount();
+    return d_matrix ? d_matrix->rowCount() : 0;
 }
 
 int MatrixModel::columnCount(const QModelIndex &parent) const
 {
     Q_UNUSED(parent)
-    return d_matrix->columnCount();
+    return d_matrix ? d_matrix->columnCount() : 0;
 }
 
 bool MatrixModel::setData(const QModelIndex &index, const QVariant &value, int role)
 {
-    if (!index.isValid())
+    if (!index.isValid() || !d_matrix)
         return false;
 
     int row = index.row();
     int column = index.column();
 
     if (role == Qt::EditRole) {
+        if (value.toString() == d_matrix->text(row, column))
+            return true; // only opened: the digits that are not shown stay
         static_cast<::Matrix *>(d_matrix->view())->setText(row, column, value.toString());
         return true;
     }

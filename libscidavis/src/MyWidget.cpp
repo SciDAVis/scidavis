@@ -28,9 +28,13 @@
  *   Boston, MA  02110-1301  USA                                           *
  *                                                                         *
  ***************************************************************************/
+#include <QFileInfo>
 #include "MyWidget.h"
 #include "Folder.h"
 
+#include <QAction>
+#include <QKeySequence>
+#include <QMenu>
 #include <QMessageBox>
 #include <QEvent>
 #include <QCloseEvent>
@@ -47,28 +51,54 @@ MyWidget::MyWidget(const QString &label, QWidget *parent, const QString name, Qt
     askOnClose = true;
     w_status = Normal;
     setObjectName(QString(name));
+
+    // Qt gives Ctrl+W to "Close" in the menu of the title too. Two owners of a key: neither gets it.
+    // The key belongs to the command "Close Window" of the program, Ctrl+F4 stays here.
+    const QKeySequence ctrlW(Qt::CTRL | Qt::Key_W);
+    if (QMenu *menu = systemMenu())
+        for (QAction *a : menu->actions()) {
+            QList<QKeySequence> keys = a->shortcuts();
+            if (keys.removeAll(ctrlW))
+                a->setShortcuts(keys);
+        }
+}
+
+// a window label is often a file path: tabs and captions show just the file name
+static QString shortLabel(const QString &label)
+{
+    if (label.contains('/') || label.contains('\\'))
+        return QFileInfo(label).fileName();
+    return label;
 }
 
 void MyWidget::updateCaption()
 {
+    const QString lbl = shortLabel(windowLabel());
     switch (caption_policy) {
     case Name:
         setWindowTitle(name());
         break;
 
     case Label:
-        if (!windowLabel().isEmpty())
-            setWindowTitle(windowLabel());
+        if (!lbl.isEmpty())
+            setWindowTitle(lbl);
         else
             setWindowTitle(name());
         break;
 
     case Both:
-        if (!windowLabel().isEmpty())
-            setWindowTitle(name() + " - " + windowLabel());
+        if (!lbl.isEmpty() && lbl != name())
+            setWindowTitle(name() + " - " + lbl);
         else
             setWindowTitle(name());
         break;
+    }
+    // the main window title shows the folder of the active file
+    if (QWidget *top = window()) {
+        const QString full = windowLabel();
+        if (full.contains('/') || full.contains('\\'))
+            top->setProperty("lastFileDir", QFileInfo(full).absolutePath());
+        QMetaObject::invokeMethod(top, "updateMainTitle", Qt::QueuedConnection);
     }
 }
 
@@ -89,8 +119,8 @@ void MyWidget::closeEvent(QCloseEvent *e)
             emit hiddenWindow(this);
             break;
 
-        case 2:
-            e->ignore();
+        default: // the question was closed in another way: the window stays, or it would be deleted
+            e->ignore(); // while the project still knows it
             break;
         }
     } else {
@@ -119,6 +149,43 @@ QString MyWidget::aspect()
         break;
     }
     return s;
+}
+
+// The tab bar of QMdiArea has no way to hide a tab, and it re-activates (and so re-shows) other
+// hidden windows when the current one goes away. So a window hidden on purpose leaves the area
+// in tabbed mode (which removes its tab) and joins it again when it is shown. QMdiArea hides
+// windows by itself too, so this cannot be done in setVisible().
+void MyWidget::hideInTabs()
+{
+    QMdiArea *area = mdiArea();
+    if (area && area->viewMode() == QMdiArea::TabbedView && !d_leaving) {
+        d_leaving = true; // removeSubWindow() hides the window once more
+        d_hiddenFrom = area;
+        QMdiSubWindow::hide();
+        area->removeSubWindow(this);
+        d_leaving = false;
+    } else
+        hide();
+}
+
+void MyWidget::putAway()
+{
+    setParent(nullptr);
+    overrideWindowState(Qt::WindowNoState);
+}
+
+void MyWidget::setVisible(bool visible)
+{
+    if (visible && d_hiddenFrom && !mdiArea()) {
+        QMdiArea *area = d_hiddenFrom;
+        d_hiddenFrom = nullptr;
+        // The flag stays from the time before, but QMdiSubWindow is not in its maximized mode any more:
+        // showMaximized() would do nothing, and the next resize would leave a floating frame.
+        // Without an event: that one would show the window at once.
+        overrideWindowState(windowState() & ~Qt::WindowMaximized);
+        area->addSubWindow(this);
+    }
+    QMdiSubWindow::setVisible(visible);
 }
 
 void MyWidget::changeEvent(QEvent *event)
@@ -158,7 +225,7 @@ void MyWidget::setHidden()
 {
     w_status = Hidden;
     emit statusChanged(this);
-    hide();
+    hideInTabs();
 }
 
 void MyWidget::setNormal()
@@ -177,6 +244,8 @@ void MyWidget::setMinimized()
 
 void MyWidget::setMaximized()
 {
+    if (isMinimized())
+        showNormal(); // Qt gives a minimized window only its normal size at the first showMaximized()
     showMaximized();
     w_status = Maximized;
     emit statusChanged(this);

@@ -66,18 +66,23 @@ void Convolution::setDataFromTable(Table *t, const QString &signalColName,
         return;
     }
 
-    size_t d_n_response = 0;
+    size_t d_n_response = 0; // up to the last value, an empty cell between the values is a zero
     int rows = d_table->numRows();
     for (int i = 0; i < rows; i++) {
         if (!d_table->text(i, response_col).isEmpty())
-            d_n_response++;
+            d_n_response = i + 1;
     }
     if (d_n_response >= rows / 2) {
         QMessageBox::warning((ApplicationWindow *)parent(), tr("SciDAVis") + " - " + tr("Error"),
-                             tr("The response dataset '%1' must be less then half the size of the "
+                             tr("The response dataset '%1' must be less than half the size of the "
                                 "signal dataset '%2'!")
                                      .arg(responseColName)
-                                     .arg(signalColName));
+                                     .arg(signalColName)
+                                     + "\n"
+                                     + tr("The response is the second of the two columns: it has %1 "
+                                          "points, the table has %2 rows.")
+                                               .arg(d_n_response)
+                                               .arg(rows));
         d_init_err = true;
         return;
     } else if (d_n_response % 2 == 0) {
@@ -127,6 +132,8 @@ void Convolution::addResultCurve()
 
     d_table->addCol();
     d_table->addCol();
+    // what the FFT has behind the rows is only its filling with zeros
+    d_x.resize(qMin(d_x.size(), size_t(d_table->numRows())));
     std::vector<double> x_temp(d_x.size());
     for (unsigned i = 0; i < d_x.size(); i++) {
         double x = i + 1;
@@ -165,36 +172,54 @@ void Convolution::convlv(double *sig, int n, double *dres, int m, int sign)
         res[n - m2 + i] = dres[i];
     }
 
-    if (m2 % 2 == 1)
+    if (m > 0 && m2 < n)
         res[m2] = dres[m - 1];
 
     // calculate ffts
     gsl_fft_real_radix2_transform(res, 1, n);
     gsl_fft_real_radix2_transform(sig, 1, n);
 
-    double re, im, size;
-    for (i = 0; i < n / 2; i++) { // multiply/divide both ffts
-        if (i == 0 || i == n / 2 - 1) {
-            if (sign == 1)
-                sig[i] = res[i] * sig[i];
-            else
-                sig[i] = sig[i] / res[i];
-        } else {
-            int ni = n - i;
-            if (sign == 1) {
-                re = res[i] * sig[i] - res[ni] * sig[ni];
-                im = res[i] * sig[ni] + res[ni] * sig[i];
-            } else {
-                size = res[i] * res[i] + res[ni] * res[ni];
-                re = res[i] * sig[i] + res[ni] * sig[ni];
-                im = res[i] * sig[ni] - res[ni] * sig[i];
-                re /= size;
-                im /= size;
-            }
+    // DC (0) and Nyquist (n / 2) bins are purely real in GSL radix-2 halfcomplex layout
+    if (sign == 1) {
+        sig[0] = res[0] * sig[0];
+        if (n > 1)
+            sig[n / 2] = res[n / 2] * sig[n / 2];
+    } else {
+        sig[0] = (res[0] != 0.0) ? (sig[0] / res[0]) : 0.0;
+        if (n > 1)
+            sig[n / 2] = (res[n / 2] != 0.0) ? (sig[n / 2] / res[n / 2]) : 0.0;
+    }
 
-            sig[i] = re;
-            sig[ni] = im;
+    if (sign != 1) {
+        // the division strengthens the noise most where the response has almost nothing
+        double lo = 0.0, hi = 0.0;
+        for (i = 0; i <= n / 2; i++) {
+            const double a = (i == 0 || i == n / 2) ? fabs(res[i]) : hypot(res[i], res[n - i]);
+            hi = qMax(hi, a);
+            if (a > 0.0 && (lo == 0.0 || a < lo))
+                lo = a;
         }
+        d_noise_gain = lo > 0.0 ? hi / lo : 0.0;
+    }
+
+    double re, im, size;
+    for (i = 1; i < n / 2; i++) { // multiply/divide complex bins
+        int ni = n - i;
+        if (sign == 1) {
+            re = res[i] * sig[i] - res[ni] * sig[ni];
+            im = res[i] * sig[ni] + res[ni] * sig[i];
+        } else {
+            size = res[i] * res[i] + res[ni] * res[ni];
+            if (size == 0.0) {
+                re = 0.0;
+                im = 0.0;
+            } else {
+                re = (res[i] * sig[i] + res[ni] * sig[ni]) / size;
+                im = (res[i] * sig[ni] - res[ni] * sig[i]) / size;
+            }
+        }
+        sig[i] = re;
+        sig[ni] = im;
     }
     delete[] res;
     gsl_fft_halfcomplex_radix2_inverse(sig, 1, n); // inverse fft
@@ -208,11 +233,18 @@ Deconvolution::Deconvolution(ApplicationWindow *parent, Table *t, const QString 
     : Convolution(parent, t, signalColName, responseColName)
 {
     setObjectName(tr("Deconvolution"));
-    setDataFromTable(t, signalColName, responseColName);
 }
 
 void Deconvolution::output()
 {
     convlv(d_x.data(), d_x.size(), d_y.data(), d_y.size(), -1);
     addResultCurve();
+    ApplicationWindow *app = (ApplicationWindow *)parent();
+    if (app && d_noise_gain > 1000.0)
+        app->updateLog(tr("Deconvolution: the response function has almost no signal at some "
+                          "frequencies, so noise in the data is amplified there up to %1 times. If "
+                          "the result oscillates or has huge values, smooth the signal first (there "
+                          "is no regularisation).")
+                               .arg(d_noise_gain, 0, 'g', 2)
+                       + "\n\n");
 }

@@ -58,8 +58,8 @@ import_to_global("math", None, True)
 global QtGui, QtCore, Qt
 if (scidavis.app.qtVersion() >= 0x050000):
 	global QtWidgets
-	from PyQt5 import QtGui, QtWidgets, QtCore
-	from PyQt5.QtCore import Qt
+	from PyQt6 import QtGui, QtWidgets, QtCore
+	from PyQt6.QtCore import Qt
 else:
 	from PyQt4 import QtGui, QtCore
 	from PyQt4.QtCore import Qt
@@ -88,6 +88,8 @@ def __column_getitem(self, index):
   if self.plotDesignation() != "Y":
     return None
   x = self.x()
+  if x is None:
+    return None
   for row in range(self.rowCount()):
       if x.columnMode() == "Numeric":
           xval = x.valueAt(row)
@@ -108,6 +110,8 @@ def __column_setitem(self, index, value):
   if self.plotDesignation() != "Y":
     return None
   x = self.x()
+  if x is None:
+    return None
   for row in range(x.rowCount()):
       if x.columnMode() == "Numeric":
           xval = x.valueAt(row)
@@ -211,7 +215,7 @@ try:
 		"cbrt", "exp10", "exp2",
 		"radian", "cosdg", "sindg", "tandg", "cotdg",
 		"log1p", "expm1", "cosm1",
-		"round",
+		# scipy.special.round is a ufunc that would hide the builtin round(x, n)
 	]
 	import_to_global("scipy.special", special_functions, True)
 	have_scipy = True
@@ -332,3 +336,93 @@ try:
 		import_to_global("pygsl.sf", special_functions_doublets, True)
 		print("Loaded %d special functions from pygsl.sf." % (len(special_functions) + len(special_functions_doublets)))
 except(ImportError): pass
+
+# ---- numpy helpers for tables: t.col(c), t.setCol(c, values), t.array(), t.setArray(a) ----
+# c is a column number (1-based, as in cell()) or a column name; rows are always all rows.
+def __table_column(self, c):
+	"""Column object for a 1-based column number or a column name."""
+	return self.column(c - 1) if isinstance(c, int) else self.column(c)
+
+def __table_col(self, c):
+	"""Column c of the table as a numpy array (a list if numpy is not installed)."""
+	col = __table_column(self, c)
+	if col is None:
+		raise ValueError("No column %r in table %s" % (c, self.name()))
+	n = col.rowCount()
+	# empty / invalid cells (middle or trailing) become NaN rather than raw 0.0 / stale values
+	vals = [col.valueAt(i) if (i < n and not col.isInvalid(i)) else float("nan")
+	        for i in range(max(n, self.numRows()))]
+	try:
+		import numpy
+		return numpy.array(vals, dtype=float)
+	except ImportError:
+		return vals
+
+def __table_setCol(self, c, values):
+	"""Write a sequence / numpy array into column c; the table grows if needed."""
+	import math
+	values = [float(v) for v in values]
+	if len(values) > self.numRows():
+		self.setNumRows(len(values))
+	col = __table_column(self, c)
+	if col is None:
+		raise ValueError("No column %r in table %s" % (c, self.name()))
+	for i, v in enumerate(values):
+		if math.isnan(v):
+			col.setInvalid(i, True)
+		else:
+			col.setValueAt(i, v)
+
+def __table_array(self):
+	"""The whole table as a 2-D numpy array (rows x columns)."""
+	import numpy
+	if self.numCols() == 0:
+		return numpy.empty((self.numRows(), 0), dtype=float)
+	return numpy.column_stack([self.col(j) for j in range(1, self.numCols() + 1)])
+
+def __table_setArray(self, a):
+	"""Fill the table from a 2-D array (rows x columns); the table is resized."""
+	import numpy
+	a = numpy.atleast_2d(numpy.asarray(a, dtype=float))
+	self.setNumRows(a.shape[0])
+	if a.shape[1] > self.numCols():
+		self.setNumCols(a.shape[1])
+	for j in range(a.shape[1]):
+		self.setCol(j + 1, a[:, j])
+
+def __table_names(self):
+	"""List of column names."""
+	return [self.column(i).name() for i in range(self.numCols())]
+
+def __table_setNames(self, names):
+	"""Rename the first len(names) columns: t.setNames(["x", "y"]). Needs no deprecated calls."""
+	for i, name in enumerate(names):
+		if i < self.numCols():
+			self.column(i).setName(str(name))
+
+__main__.scidavis.Table.col = __table_col
+__main__.scidavis.Table.setCol = __table_setCol
+__main__.scidavis.Table.array = __table_array
+__main__.scidavis.Table.setArray = __table_setArray
+__main__.scidavis.Table.names = __table_names
+__main__.scidavis.Table.setNames = __table_setNames
+
+
+def quick(x, y=None, name="Quick", style=2):
+	"""One-call draft plot: quick(x, y) or quick(y). Puts the data into a new table and plots it
+	with the program's own graph (so it stays connected to the table).
+	style: 0 line, 1 symbols, 2 line and symbols. Returns the graph."""
+	import numpy
+	if y is None:
+		y = x
+		x = numpy.arange(len(y))
+	x = numpy.asarray(x, dtype=float)
+	y = numpy.asarray(y, dtype=float)
+	# a column is addressed as "<table>_<column>" and split at the first underscore,
+	# so an underscore in the table name would make the curve find no data
+	t = newTable(str(name).replace("_", "-"), 2, len(x))
+	t.setNames(["x", "y"])
+	t.setCol(1, x)
+	t.setCol(2, y)
+	return plot(t, t.name() + "_y", style)
+__main__.quick = quick

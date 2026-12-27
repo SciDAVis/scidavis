@@ -614,7 +614,20 @@ The active items in the menus depend on the active window in the project. If the
 <varlistentry id="console-cmd"> 
   <term>View &rarr; &console-cmd;</term>
   <listitem>
-    <para>.</para>
+    <para>Shows or hides the scripting console. The upper part shows the
+    output of scripts and notes; the line below it is a prompt for typing
+    commands in the current scripting language (muParser or Python). Press
+    <keycap>Enter</keycap> to run the line; <keycap>Up</keycap> and
+    <keycap>Down</keycap> browse the history of earlier commands. A single
+    expression, such as <literal>sin(pi/6)</literal> or
+    <literal>t.numRows()</literal>, prints its value, like in an interactive
+    Python session; any other statement (assignments, loops, imports,
+    <literal>print(...)</literal>) is simply executed. In Python the
+    variables you define stay available in the following lines, and the
+    tables, matrices and graphs of the project can be used directly, e.g.
+    <literal>t = table("Table1")</literal>; see
+    <xref linkend="Python-API-Intro"/>. Errors are printed in the console
+    instead of opening a dialog.</para>
     <figure id="fig-scripting-console">
       <title>The scripting console.</title>
       <mediaobject> 

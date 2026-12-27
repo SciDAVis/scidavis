@@ -1,0 +1,76 @@
+name: Build
+
+# Builds the program the same way as build.cmd does (MSYS2 UCRT64, Qt 6, Qwt 6, PyQt6 scripting)
+# to catch broken commits. Releases are made by hand (see ChangeLog.md), nothing is published here.
+on:
+  push:
+    branches: [qt6]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows-msys2:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-qt6-base
+            mingw-w64-ucrt-x86_64-qt6-svg
+            mingw-w64-ucrt-x86_64-qt6-tools
+            mingw-w64-ucrt-x86_64-qt6-translations
+            mingw-w64-ucrt-x86_64-gsl
+            mingw-w64-ucrt-x86_64-muparser
+            mingw-w64-ucrt-x86_64-tinyxml2
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-python-numpy
+            mingw-w64-ucrt-x86_64-python-scipy
+            mingw-w64-ucrt-x86_64-python-ipython
+            mingw-w64-ucrt-x86_64-python-ipykernel
+            mingw-w64-ucrt-x86_64-python-qtconsole
+            mingw-w64-ucrt-x86_64-python-pyqt6
+            mingw-w64-ucrt-x86_64-pyqt-builder
+            mingw-w64-ucrt-x86_64-sip
+            mingw-w64-ucrt-x86_64-qwt-qt6
+            mingw-w64-ucrt-x86_64-qscintilla-qt6
+
+      - name: Configure
+        run: >-
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DORIGIN_IMPORT=ON -DSEARCH_FOR_UPDATES=ON -DDOWNLOAD_LINKS=OFF -DSCRIPTING_PYTHON=ON
+
+      - name: Build
+        run: cmake --build build -j 4
+
+      - name: The program is built
+        run: ls build/scidavis/scidavis.exe
+
+      - name: Assemble the portable folder (tests run from it, with Python next to the exe)
+        run: BUILD=build DIST=dist-qt6 bash dist.sh
+
+      - name: Run automated test suite
+        shell: pwsh
+        run: |
+          $env:PATH = "D:\a\_temp\msys64\ucrt64\bin;C:\msys64\ucrt64\bin;$env:PATH"
+          ./tests/run-tests.ps1 -Exe dist-qt6/scidavis.exe -TimeoutSec 180 -ShotDir shots
+
+      - name: Screenshots of a stuck test
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shots
+          path: shots
+          if-no-files-found: ignore

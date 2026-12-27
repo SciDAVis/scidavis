@@ -570,7 +570,7 @@ ColumnSetTextCmd::ColumnSetTextCmd(Column::Private *col, int row, const QString 
                                    QUndoCommand *parent)
     : QUndoCommand(parent), d_col(col), d_row(row), d_new_value(new_value)
 {
-    setText(QObject::tr("%1: set text for row %2").arg(col->name()).arg(row));
+    setText(QObject::tr("%1: set text for row %2").arg(col->name()).arg(row + 1));
 }
 
 ColumnSetTextCmd::~ColumnSetTextCmd() { }
@@ -601,7 +601,7 @@ ColumnSetValueCmd::ColumnSetValueCmd(Column::Private *col, int row, double new_v
                                      QUndoCommand *parent)
     : QUndoCommand(parent), d_col(col), d_row(row), d_new_value(new_value)
 {
-    setText(QObject::tr("%1: set value for row %2").arg(col->name()).arg(row));
+    setText(QObject::tr("%1: set value for row %2").arg(col->name()).arg(row + 1));
 }
 
 ColumnSetValueCmd::~ColumnSetValueCmd() { }
@@ -632,7 +632,7 @@ ColumnSetDateTimeCmd::ColumnSetDateTimeCmd(Column::Private *col, int row,
                                            const QDateTime &new_value, QUndoCommand *parent)
     : QUndoCommand(parent), d_col(col), d_row(row), d_new_value(new_value)
 {
-    setText(QObject::tr("%1: set value for row %2").arg(col->name()).arg(row));
+    setText(QObject::tr("%1: set value for row %2").arg(col->name()).arg(row + 1));
 }
 
 ColumnSetDateTimeCmd::~ColumnSetDateTimeCmd() { }
@@ -665,8 +665,8 @@ ColumnReplaceTextsCmd::ColumnReplaceTextsCmd(Column::Private *col, int first,
 {
     setText(QObject::tr("%1: replace the texts for rows %2 to %3")
                     .arg(col->name())
-                    .arg(first)
-                    .arg(first + new_values.count() - 1));
+                    .arg(first + 1)
+                    .arg(first + new_values.count()));
     d_copied = false;
 }
 
@@ -705,8 +705,8 @@ ColumnReplaceValuesCmd::ColumnReplaceValuesCmd(Column::Private *col, int first,
 {
     setText(QObject::tr("%1: replace the values for rows %2 to %3")
                     .arg(col->name())
-                    .arg(first)
-                    .arg(first + new_values.count() - 1));
+                    .arg(first + 1)
+                    .arg(first + new_values.count()));
     d_copied = false;
 }
 
@@ -745,8 +745,8 @@ ColumnReplaceDateTimesCmd::ColumnReplaceDateTimesCmd(Column::Private *col, int f
 {
     setText(QObject::tr("%1: replace the values for rows %2 to %3")
                     .arg(col->name())
-                    .arg(first)
-                    .arg(first + new_values.count() - 1));
+                    .arg(first + 1)
+                    .arg(first + new_values.count()));
     d_copied = false;
 }
 
@@ -767,8 +767,8 @@ void ColumnReplaceDateTimesCmd::redo()
 void ColumnReplaceDateTimesCmd::undo()
 {
     d_col->replaceDateTimes(d_first, d_old_values);
-    d_col->replaceData(d_col->dataPointer(), d_validity);
     d_col->resizeTo(d_row_count);
+    d_col->replaceData(d_col->dataPointer(), d_validity);
 }
 
 ///////////////////////////////////////////////////////////////////////////

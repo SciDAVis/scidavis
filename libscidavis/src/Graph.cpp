@@ -27,8 +27,10 @@
  *                                                                         *
  ***************************************************************************/
 
+#include "SvgIcon.h"
 #include <QVarLengthArray>
 
+#include "SavedFont.h"
 #include "Graph.h"
 #include "Grid.h"
 #include "CanvasPicker.h"
@@ -67,14 +69,13 @@
 #include <QMenu>
 #include <QTextStream>
 #include <QLocale>
-#include <QPrintDialog>
+#include "PrinterChoice.h"
 #include <QImageWriter>
 #include <QFileInfo>
-#include <QRegExp>
+#include <QRegularExpression>
+#include "RegexUtil.h"
 
-#if QT_VERSION >= 0x040300
 #include <QSvgGenerator>
-#endif
 
 #include <qwt_painter.h>
 #include <qwt_plot_canvas.h>
@@ -143,13 +144,11 @@ Graph::Graph(QWidget *parent, QString name, Qt::WindowFlags f) : QWidget(parent,
     titlePicker = new TitlePicker(d_plot);
     scalePicker = new ScalePicker(d_plot);
 
-    d_zoomer[0] = new QwtPlotZoomer(QwtPlot::xBottom, QwtPlot::yLeft,
-                                    QwtPicker::DragSelection | QwtPicker::CornerToCorner,
-                                    QwtPicker::AlwaysOff, d_plot->canvas());
+    d_zoomer[0] = new QwtPlotZoomer(QwtPlot::xBottom, QwtPlot::yLeft, d_plot->canvas());
+    d_zoomer[0]->setTrackerMode(QwtPicker::AlwaysOff);
     d_zoomer[0]->setRubberBandPen(QPen(Qt::black));
-    d_zoomer[1] = new QwtPlotZoomer(QwtPlot::xTop, QwtPlot::yRight,
-                                    QwtPicker::DragSelection | QwtPicker::CornerToCorner,
-                                    QwtPicker::AlwaysOff, d_plot->canvas());
+    d_zoomer[1] = new QwtPlotZoomer(QwtPlot::xTop, QwtPlot::yRight, d_plot->canvas());
+    d_zoomer[1]->setTrackerMode(QwtPicker::AlwaysOff);
     zoom(false);
 
     setGeometry(0, 0, 500, 400);
@@ -187,8 +186,8 @@ Graph::Graph(QWidget *parent, QString name, Qt::WindowFlags f) : QWidget(parent,
             SIGNAL(rightAxisTitleDblClicked()));
     connect(scalePicker, SIGNAL(topAxisTitleDblClicked()), this, SIGNAL(topAxisTitleDblClicked()));
 
-    connect(d_zoomer[0], SIGNAL(zoomed(const QwtDoubleRect &)), this,
-            SLOT(zoomed(const QwtDoubleRect &)));
+    connect(d_zoomer[0], SIGNAL(zoomed(const QRectF &)), this,
+            SLOT(zoomed(const QRectF &)));
 }
 
 void Graph::notifyChanges()
@@ -805,11 +804,7 @@ void Graph::setLabelsColHeaderFormat(int axis, Table *table)
 
 void Graph::setLabelsDateTimeFormat(int axis, AxisType type, const QString &formatInfo)
 {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
     QStringList list = formatInfo.split(";", Qt::KeepEmptyParts);
-#else
-    QStringList list = formatInfo.split(";", QString::KeepEmptyParts);
-#endif
     if ((int)list.count() < 2 || list[1].isEmpty()) {
         QMessageBox::critical(this, tr("Error"),
                               tr("Couldn't change the axis type to the requested format!"));
@@ -1212,12 +1207,12 @@ void Graph::updateSecondaryAxis(int axis)
         return;
 
     QwtScaleEngine *se = d_plot->axisScaleEngine(a);
-    const QwtScaleDiv *sd = d_plot->axisScaleDiv(a);
+    const QwtScaleDiv *sd = &d_plot->axisScaleDiv(a);
 
     QwtScaleEngine *sc_engine = 0;
-    if (se->transformation()->type() == QwtScaleTransformation::Log10)
-        sc_engine = new QwtLog10ScaleEngine();
-    else if (se->transformation()->type() == QwtScaleTransformation::Linear)
+    if (isLogEngine(se))
+        sc_engine = new QwtLogScaleEngine(10);
+    else if (!isLogEngine(se))
         sc_engine = new QwtLinearScaleEngine();
 
     if (se->testAttribute(QwtScaleEngine::Inverted))
@@ -1254,7 +1249,7 @@ void Graph::setScale(int axis, double start, double end, double step, int majorT
 {
     QwtScaleEngine *sc_engine = 0;
     if (type)
-        sc_engine = new QwtLog10ScaleEngine();
+        sc_engine = new QwtLogScaleEngine(10);
     else
         sc_engine = new QwtLinearScaleEngine();
 
@@ -1343,19 +1338,17 @@ void Graph::exportToFile(const QString &fileName)
         return;
     }
 
-    if (fileName.contains(".eps") || fileName.contains(".pdf") || fileName.contains(".ps")) {
+    const QString end = QFileInfo(fileName).suffix().toLower(); // not what is in the middle: a.pdf.png
+    if (end == "eps" || end == "pdf" || end == "ps") {
         exportVector(fileName);
         return;
-    } else if (fileName.contains(".svg")) {
+    } else if (end == "svg") {
         exportSVG(fileName);
         return;
     } else {
-        QList<QByteArray> list = QImageWriter::supportedImageFormats();
-        for (int i = 0; i < list.count(); i++) {
-            if (fileName.contains("." + list[i].toLower())) {
-                exportImage(fileName);
-                return;
-            }
+        if (QImageWriter::supportedImageFormats().contains(end.toLatin1())) {
+            exportImage(fileName);
+            return;
         }
         QMessageBox::critical(this, tr("Error"), tr("File format not handled, operation aborted!"));
     }
@@ -1381,15 +1374,12 @@ void Graph::exportVector(const QString &fileName, int, bool color, bool keepAspe
     printer.setFullPage(true);
 
     printer.setOutputFileName(fileName);
-    if (fileName.contains(".eps")) {
-#if QT_VERSION >= 0x050000
+    if (fileName.endsWith(".eps", Qt::CaseInsensitive)
+        || fileName.endsWith(".ps", Qt::CaseInsensitive)) {
         QMessageBox::warning(this, tr("Warning"),
                              tr("Output in postscript format is not available for Qt5, using PDF"));
         printer.setOutputFormat(QPrinter::PdfFormat);
         printer.setOutputFileName(fileName + ".pdf");
-#else
-        printer.setOutputFormat(QPrinter::PostScriptFormat);
-#endif
     }
 
     if (color)
@@ -1420,8 +1410,7 @@ void Graph::print()
     else
         printer.setPageOrientation(QPageLayout::Landscape);
 
-    QPrintDialog printDialog(&printer);
-    if (printDialog.exec() == QDialog::Accepted) {
+    if (choosePrinter(printer, this)) {
         QRect plotRect = d_plot->rect();
         QRect paperRect = printer.pageLayout().fullRectPixels(printer.resolution());
         if (d_scale_on_print) {
@@ -1461,17 +1450,13 @@ void Graph::print()
 
 void Graph::exportSVG(const QString &fname)
 {
-#if QT_VERSION >= 0x040300
     QSvgGenerator svg;
     svg.setFileName(fname);
-#if QT_VERSION >= 0x040500
     svg.setSize(d_plot->size());
     svg.setViewBox(d_plot->rect());
     svg.setResolution(96); // FIXME hardcored
     svg.setTitle(this->objectName());
-#endif
     exportPainter(svg);
-#endif
 }
 
 void Graph::exportPainter(QPaintDevice &paintDevice, bool keepAspect, QRect rect)
@@ -1485,17 +1470,20 @@ void Graph::exportPainter(QPainter &painter, bool keepAspect, QRect rect, QSize 
     if (size == QSize())
         size = d_plot->size();
     if (rect == QRect())
-        rect = QRect(QPoint(0, 0), size);
-    if (keepAspect) {
+        rect = QRect(QPoint(0, 0), d_plot->size());
+    if (keepAspect && rect.width() > 0 && rect.height() > 0) {
         QSize scaled = rect.size();
         scaled.scale(size, Qt::KeepAspectRatio);
         size = scaled;
     }
 
-    painter.scale((double)size.width() / (double)rect.width(),
-                  (double)size.height() / (double)rect.height());
+    painter.save();
+    if (rect.width() > 0 && rect.height() > 0)
+        painter.scale((double)size.width() / (double)rect.width(),
+                      (double)size.height() / (double)rect.height());
 
     print(&painter, rect);
+    painter.restore();
 }
 
 int Graph::selectedCurveID()
@@ -1628,7 +1616,7 @@ void Graph::pasteMarker()
             o = QPoint(auxMrkStart.x() + 20, auxMrkStart.y() + 20);
         mrk->setOrigin(o);
         mrk->setSize(QRect(auxMrkStart, auxMrkEnd).size());
-    } else {
+    } else if (selectedMarkerType == Text) {
         Legend *mrk = new Legend(d_plot);
         int texts = d_texts.size();
         d_texts.resize(++texts);
@@ -1657,8 +1645,9 @@ void Graph::setCopiedMarkerEnds(const QPoint &start, const QPoint &end)
 }
 
 void Graph::setCopiedTextOptions(int bkg, const QString &text, const QFont &font,
-                                 const QColor &color, const QColor &bkgColor)
+                                 const QColor &color, const QColor &bkgColor, int angle)
 {
+    auxMrkAngle = angle;
     auxMrkBkg = bkg;
     auxMrkText = text;
     auxMrkFont = font;
@@ -1711,12 +1700,11 @@ void Graph::removeTitle()
 
 void Graph::initTitle(bool on, const QFont &fnt)
 {
-    if (on) {
-        QwtText t = d_plot->title();
-        t.setFont(fnt);
+    QwtText t = d_plot->title();
+    t.setFont(fnt); // for a title that is added later, too
+    if (on)
         t.setText(tr("Title"));
-        d_plot->setTitle(t);
-    }
+    d_plot->setTitle(t);
 }
 
 void Graph::removeLegend()
@@ -1874,26 +1862,22 @@ bool Graph::framed()
 
 QColor Graph::canvasFrameColor()
 {
-    QwtPlotCanvas *canvas = (QwtPlotCanvas *)d_plot->canvas();
-    QPalette pal = canvas->palette();
-    return pal.color(QPalette::Active, QPalette::WindowText);
+    return d_plot->frameColor(); // of the frame that drawCanvasFrame() draws, not of the canvas inside
 }
 
 int Graph::canvasFrameWidth()
 {
-    QwtPlotCanvas *canvas = (QwtPlotCanvas *)d_plot->canvas();
-    return canvas->lineWidth();
+    return d_plot->lineWidth();
 }
 
 void Graph::drawCanvasFrame(const QStringList &frame)
 {
-    d_plot->setLineWidth((frame[1]).toInt());
-    if ((frame[1]).toInt())
-        d_plot->setFrameStyle(QFrame::Box);
-
-    QPalette pal = d_plot->palette();
-    pal.setColor(QPalette::WindowText, QColor(COLORVALUE(frame[2])));
-    d_plot->setPalette(pal);
+    // the line "CanvasFrame" of a project is the frame of the canvas, see saveCanvas(); "Border" is the other one
+    auto *canvas = static_cast<QwtPlotCanvas *>(d_plot->canvas());
+    canvas->setLineWidth(frame.value(1).toInt());
+    QPalette pal = canvas->palette();
+    pal.setColor(QPalette::WindowText, QColor(COLORVALUE(frame.value(2))));
+    canvas->setPalette(pal);
 }
 
 void Graph::drawCanvasFrame(bool frameOn, int width, const QColor &color)
@@ -1902,6 +1886,8 @@ void Graph::drawCanvasFrame(bool frameOn, int width, const QColor &color)
 
     if (frameOn && d_plot->lineWidth() == width
         && pal.color(QPalette::Active, QPalette::WindowText) == color)
+        return;
+    if (!frameOn && d_plot->lineWidth() == 0)
         return;
 
     if (frameOn) {
@@ -1970,7 +1956,7 @@ void Graph::setAxesLinewidth(int width)
     for (int i = 0; i < QwtPlot::axisCnt; i++) {
         QwtScaleWidget *scale = (QwtScaleWidget *)d_plot->axisWidget(i);
         if (scale) {
-            scale->setPenWidth(width);
+            scale->scaleDraw()->setPenWidthF(width);
             scale->repaint();
         }
     }
@@ -1987,13 +1973,13 @@ void Graph::loadAxesLinewidth(int width)
 QString Graph::saveCanvas()
 {
     QString s = "";
-    int w = d_plot->canvas()->lineWidth();
+    int w = d_plot->plotCanvas()->lineWidth();
     if (w > 0) {
         s += "CanvasFrame\t" + QString::number(w) + "\t";
         s += COLORNAME(canvasFrameColor()) + "\n";
     }
-    s += "CanvasBackground\t" + COLORNAME(d_plot->canvasBackground()) + "\t";
-    s += QString::number(d_plot->canvasBackground().alpha()) + "\n";
+    s += "CanvasBackground\t" + COLORNAME(d_plot->canvasBackground().color()) + "\t";
+    s += QString::number(d_plot->canvasBackground().color().alpha()) + "\n";
     return s;
 }
 
@@ -2057,8 +2043,8 @@ QString Graph::saveScale()
     for (int i = 0; i < QwtPlot::axisCnt; i++) {
         s += "scale\t" + QString::number(i) + "\t";
 
-        const QwtScaleDiv *scDiv = d_plot->axisScaleDiv(i);
-        QwtValueList lst = scDiv->ticks(QwtScaleDiv::MajorTick);
+        const QwtScaleDiv *scDiv = &d_plot->axisScaleDiv(i);
+        QList<double> lst = scDiv->ticks(QwtScaleDiv::MajorTick);
 
 #if QWT_VERSION >= 0x050200
         s += QString::number(qMin(scDiv->lowerBound(), scDiv->upperBound()), 'g', 15) + "\t";
@@ -2072,8 +2058,7 @@ QString Graph::saveScale()
         s += QString::number(d_plot->axisMaxMinor(i)) + "\t";
 
         const QwtScaleEngine *sc_eng = d_plot->axisScaleEngine(i);
-        QwtScaleTransformation *tr = sc_eng->transformation();
-        s += QString::number((int)tr->type()) + "\t";
+        s += QString::number(isLogEngine(sc_eng) ? 1 : 0) + "\t";
         s += QString::number(sc_eng->testAttribute(QwtScaleEngine::Inverted)) + "\n";
     }
     return s;
@@ -2271,12 +2256,12 @@ QString Graph::saveCurveLayout(int index)
         else if (style == VerticalSteps)
             s += "6\t";
         else
-            s += QString::number(c->style()) + "\t";
+            s += QString::number(curveStyleToInt(c->style())) + "\t";
         s += COLORNAME(c->pen().color()) + "\t";
         s += QString::number(c->pen().style() - 1) + "\t";
         s += QString::number(c->pen().width()) + "\t";
 
-        const QwtSymbol symbol = c->symbol();
+        const Symbol symbol = curveSymbol(c);
         s += QString::number(symbol.size().width()) + "\t";
         s += QString::number(SymbolBox::symbolIndex(symbol.style())) + "\t";
         s += COLORNAME(symbol.pen().color()) + "\t";
@@ -2321,11 +2306,7 @@ QString Graph::saveCurveLayout(int index)
         s += QString::number(v->headAngle()) + "\t";
         s += QString::number(v->filledArrowHead()) + "\t";
 
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
         QStringList colsList = v->plotAssociation().split(",", Qt::SkipEmptyParts);
-#else
-        QStringList colsList = v->plotAssociation().split(",", QString::SkipEmptyParts);
-#endif
         s += colsList[2].remove("(X)").remove("(A)") + "\t";
         s += colsList[3].remove("(Y)").remove("(M)");
         if (style == VectXYAM)
@@ -2387,8 +2368,11 @@ QString Graph::saveCurves()
 
                 s += saveCurveLayout(i);
                 s += QString::number(c->xAxis()) + "\t" + QString::number(c->yAxis()) + "\t";
-                s += QString::number(static_cast<DataCurve *>(c)->startRow()) + "\t"
-                        + QString::number(static_cast<DataCurve *>(c)->endRow()) + "\t";
+                if (c->type() == Function)
+                    s += "0\t-1\t";
+                else
+                    s += QString::number(static_cast<DataCurve *>(c)->startRow()) + "\t"
+                            + QString::number(static_cast<DataCurve *>(c)->endRow()) + "\t";
                 s += QString::number(c->isVisible()) + "\n";
                 if (c->type() == Function) {
                     s += "<formula>\n"
@@ -2442,7 +2426,7 @@ Legend *Graph::newLegend()
 
 void Graph::addTimeStamp()
 {
-    Legend *mrk = newLegend(QLocale().toString(QDateTime::currentDateTime()));
+    Legend *mrk = newLegend(ApplicationWindow::localizedDateTime(QDateTime::currentDateTime()));
     mrk->setOrigin(QPoint(d_plot->canvas()->width() / 2, 10));
     emit modifiedGraph();
     d_plot->replot();
@@ -2488,7 +2472,7 @@ long Graph::insertTextMarker(const QStringList &list, int fileVersion)
     else
         mrk->setOriginCoord(fList[1].toDouble(), fList[2].toDouble());
 
-    QFont fnt = QFont(fList[3], fList[4].toInt(), fList[5].toInt(), fList[6].toInt());
+    QFont fnt = savedFont(fList[3], fList[4], fList[5], fList[6]);
     fnt.setUnderline(fList[7].toInt());
     fnt.setStrikeOut(fList[8].toInt());
     mrk->setFont(fnt);
@@ -2645,11 +2629,11 @@ QString Graph::saveMarkers()
         ArrowMarker *mrkL = (ArrowMarker *)d_plot->marker(d_lines[i]);
         s += "<line>\t";
 
-        QwtDoublePoint sp = mrkL->startPointCoord();
+        QPointF sp = mrkL->startPointCoord();
         s += (QString::number(sp.x(), 'g', 15)) + "\t";
         s += (QString::number(sp.y(), 'g', 15)) + "\t";
 
-        QwtDoublePoint ep = mrkL->endPointCoord();
+        QPointF ep = mrkL->endPointCoord();
         s += (QString::number(ep.x(), 'g', 15)) + "\t";
         s += (QString::number(ep.y(), 'g', 15)) + "\t";
 
@@ -2692,11 +2676,7 @@ QString Graph::saveMarkers()
         s += QString::number(mrk->angle()) + "\t";
         s += COLORNAME(mrk->backgroundColor()) + "\t";
         s += QString::number(mrk->backgroundColor().alpha()) + "\t";
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
         QStringList textList = mrk->text().split("\n", Qt::KeepEmptyParts);
-#else
-        QStringList textList = mrk->text().split("\n", QString::KeepEmptyParts);
-#endif
         s += textList.join("\t");
         if (d_texts[i] != legendMarkerID)
             s += "</text>\n";
@@ -2761,8 +2741,10 @@ int Graph::range(const int index, double& start, double& end) const
     } else {
     QwtPlotCurve *c = curve(index);
         if (!c) return 0;
-        start = c->minXValue();
-        end = c->maxXValue();
+        // the range of the data: PlotCurve::boundingRect() adds a margin for the symbols
+        const QRectF r = c->QwtPlotCurve::boundingRect();
+        start = r.left();
+        end = r.right();
         return c->dataSize();
     }
 }
@@ -2812,10 +2794,10 @@ CurveLayout Graph::initCurveLayout(int style, int curves)
         cl.aCol = i + 1;
         cl.sType = 0;
         if (style == Graph::VerticalBars || style == Graph::HorizontalBars) {
-            QwtBarCurve *b = (QwtBarCurve *)curve(i);
-            if (b) {
+            // the last curve may be another one, for example error bars, when the kind of a curve is changed
+            if (auto *b = dynamic_cast<QwtBarCurve *>(curve(i))) {
                 b->setGap(qRound(100 * (1 - 1.0 / (double)curves)));
-                b->setOffset(-50 * (curves - 1) + i * 100);
+                b->setOffset(-50 * (curves - 1) + i % curves * 100);
             }
         }
     } else if (style == Graph::Histogram) {
@@ -2863,6 +2845,18 @@ void Graph::setCurveType(int curve_index, CurveType type, bool update)
     // nothing changed
     if (type == old_type)
         return;
+    if ((type == VectXYXY || type == VectXYAM) && (old_type == VectXYXY || old_type == VectXYAM)) {
+        // the same columns, read as the end point or as the angle and the length
+        auto *v = static_cast<VectorCurve *>(curve(curve_index));
+        if (!v)
+            return;
+        v->setType(type);
+        c_type[curve_index] = type;
+        v->loadData();
+        if (update)
+            updatePlot();
+        return;
+    }
     // not all types can be modified cleanly
     if (type != Line && type != Scatter && type != LineSymbols && type != VerticalBars
         && type != Area && type != VerticalDropLines && type != Spline && type != HorizontalSteps
@@ -2874,11 +2868,13 @@ void Graph::setCurveType(int curve_index, CurveType type, bool update)
         && old_type != VerticalSteps)
         return;
 
-    if ((type == VerticalBars || type == HorizontalBars)
-        != (old_type == VerticalBars || old_type == HorizontalBars)) {
+    if (type == VerticalBars || type == HorizontalBars || old_type == VerticalBars
+        || old_type == HorizontalBars) {
         // bar curves are represented by a different class than the other curve types, which makes
         // changing from/to horizontal or vertical bars more difficult
-        DataCurve *old_curve = static_cast<DataCurve *>(curve(curve_index));
+        auto *old_curve = dynamic_cast<DataCurve *>(curve(curve_index));
+        if (!old_curve || !old_curve->table()) // a function has no columns to make bars of
+            return;
         DataCurve *new_curve = 0;
         switch (type) {
         case Histogram:
@@ -2904,13 +2900,18 @@ void Graph::setCurveType(int curve_index, CurveType type, bool update)
             break;
         }
 
-        old_curve->clearErrorBars();
-        if (int i = d_fit_curves.indexOf(old_curve) >= 0)
+        new_curve->setAxes(old_curve->xAxis(), old_curve->yAxis());
+        const bool visible = old_curve->isVisible();
+        const QList<DataCurve *> errors = old_curve->errorBarsList();
+        if (int i = d_fit_curves.indexOf(old_curve); i >= 0)
             d_fit_curves.replace(i, new_curve);
 
-        d_plot->removeCurve(c_keys[curve_index]);
-        c_keys[curve_index] = d_plot->insertCurve(new_curve);
+        d_plot->replaceCurve(c_keys[curve_index], new_curve);
         new_curve->loadData();
+        for (DataCurve *e : errors) // they stay, with the new curve
+            if (auto *er = dynamic_cast<QwtErrorPlotCurve *>(e))
+                er->setMasterCurve(new_curve);
+        new_curve->setVisible(visible);
 
         if (d_range_selector && old_curve == d_range_selector->selectedCurve())
             d_range_selector->setSelectedCurve(new_curve);
@@ -2930,12 +2931,12 @@ void Graph::updateCurveLayout(int index, const CurveLayout *cL)
     DataCurve *c = (DataCurve *)this->curve(index);
     if (!c)
         return;
-    if (c_type.isEmpty() || (int)c_type.size() < index)
+    if (c_type.isEmpty() || index < 0 || index >= (int)c_type.size())
         return;
 
     QPen pen = QPen(ColorButton::color(cL->symCol), cL->penWidth, Qt::SolidLine);
     if (cL->symbolFill)
-        c->setSymbol(QwtSymbol(SymbolBox::style(cL->sType), QBrush(ColorButton::color(cL->fillCol)),
+        c->setSymbol(Symbol(SymbolBox::style(cL->sType), QBrush(ColorButton::color(cL->fillCol)),
                                pen, QSize(cL->sSize, cL->sSize)));
     else
         c->setSymbol(
@@ -2946,11 +2947,7 @@ void Graph::updateCurveLayout(int index, const CurveLayout *cL)
     pen.setCapStyle(static_cast<Qt::PenCapStyle>(cL->lCapStyle));
     pen.setJoinStyle(static_cast<Qt::PenJoinStyle>(cL->lJoinStyle));
     QVector<qreal> customDash;
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
     for (auto v : (cL->lCustomDash).split(" ", Qt::SkipEmptyParts))
-#else
-    for (auto v : (cL->lCustomDash).split(" ", QString::SkipEmptyParts))
-#endif
         customDash << v.toDouble();
     if (pen.style() == Qt::CustomDashLine)
         pen.setDashPattern(customDash);
@@ -2966,7 +2963,7 @@ void Graph::updateCurveLayout(int index, const CurveLayout *cL)
         c->setStyle(QwtPlotCurve::Steps);
         c->setCurveAttribute(QwtPlotCurve::Inverted, true);
     } else
-        c->setStyle((QwtPlotCurve::CurveStyle)cL->connectType);
+        c->setStyle(curveStyleFromInt(cL->connectType));
 
     QBrush brush = QBrush(ColorButton::color(cL->aCol));
     if (cL->filledArea)
@@ -3021,7 +3018,13 @@ bool Graph::addErrorBars(const QString &xColName, const QString &yColName, Table
     if (!master_curve)
         return false;
 
-    QwtErrorPlotCurve *er = new QwtErrorPlotCurve(type, errTable, errColName);
+    // the full name ("Table1_err"): a project file has nothing else to find the table by
+    const int errCol = errTable ? errTable->colIndex(errColName) : -1;
+    if (errCol < 0)
+        return false;
+
+    QwtErrorPlotCurve *er =
+            new QwtErrorPlotCurve(type, errTable, errTable->colName(errCol));
     er->setMasterCurve(master_curve);
     er->setCapLength(cap);
     er->setColor(color);
@@ -3111,7 +3114,7 @@ void Graph::plotPie(Table *w, const QString &name, int startRow, int endRow)
     c_type[n_curves - 1] = Pie;
 
     // This has to be synced with QwtPieCurve::drawPie() for now... until we have a clean solution.
-    QRect canvas_rect = d_plot->plotLayout()->canvasRect();
+    QRect canvas_rect = d_plot->plotLayout()->canvasRect().toRect();
     float radius = 0.45 * qMin(canvas_rect.width(), canvas_rect.height());
 
     double PI = 4 * atan(1.0);
@@ -3263,7 +3266,7 @@ bool Graph::insertCurvesList(Table *w, const QStringList &names, int style, int 
                 CurveLayout cl = initCurveLayout(type_of_i, otherCurves.size());
                 cl.sSize = sSize;
                 cl.lWidth = lWidth;
-                updateCurveLayout(i, &cl);
+                updateCurveLayout(n_curves - 1, &cl);
             } else
                 return false;
         }
@@ -3299,6 +3302,13 @@ bool Graph::insertCurve(Table *w, const QString &xColName, const QString &yColNa
     case Histogram:
     case Box:
     case Pie:
+    case ErrorBars: // these need more than two columns or a matrix
+    case VectXYXY:
+    case VectXYAM:
+    case ColorMap:
+    case GrayMap:
+    case ContourMap:
+    case Function:
         return false;
     case VerticalBars:
         c = new QwtBarCurve(QwtBarCurve::Vertical, w, xColName, yColName, startRow, endRow);
@@ -3408,8 +3418,10 @@ void Graph::updatePlot()
 
 void Graph::updateScale()
 {
-    const QwtScaleDiv *scDiv = d_plot->axisScaleDiv(QwtPlot::xBottom);
-    QwtValueList lst = scDiv->ticks(QwtScaleDiv::MajorTick);
+    const QwtScaleDiv *scDiv = &d_plot->axisScaleDiv(QwtPlot::xBottom);
+    QList<double> lst = scDiv->ticks(QwtScaleDiv::MajorTick);
+    if (lst.size() < 2)
+        return;
 
     double step = fabs(lst[1] - lst[0]);
 
@@ -3420,8 +3432,10 @@ void Graph::updateScale()
         d_plot->setAxisScale(QwtPlot::xBottom, scDiv->lBound(), scDiv->hBound(), step);
 #endif
 
-    scDiv = d_plot->axisScaleDiv(QwtPlot::yLeft);
+    scDiv = &d_plot->axisScaleDiv(QwtPlot::yLeft);
     lst = scDiv->ticks(QwtScaleDiv::MajorTick);
+    if (lst.size() < 2)
+        return;
 
     step = fabs(lst[1] - lst[0]);
 
@@ -3442,7 +3456,7 @@ void Graph::updateScale()
 
 void Graph::setBarsGap(int curve, int gapPercent, int offset)
 {
-    QwtBarCurve *bars = (QwtBarCurve *)this->curve(curve);
+    auto *bars = dynamic_cast<QwtBarCurve *>(this->curve(curve));
     if (!bars)
         return;
 
@@ -3472,9 +3486,10 @@ void Graph::removePie()
 
 void Graph::removeCurves(const QString &s)
 {
-    QList<int> keys = d_plot->curveKeys();
-    for (int i = 0; i < (int)keys.count(); i++) {
-        QwtPlotItem *it = d_plot->plotItem(keys[i]);
+    // a whole name of the list "T_1(X),T_2(Y)", not a part of one: "T_2" is not "T_2-a"
+    const QRegularExpression re("(^|,)" + QRegularExpression::escape(s) + "(\\(|,|$)");
+    for (int i = n_curves - 1; i >= 0; --i) {
+        QwtPlotItem *it = plotItem(i);
         if (!it)
             continue;
 
@@ -3488,7 +3503,7 @@ void Graph::removeCurves(const QString &s)
         if (((PlotCurve *)it)->type() == Function)
             continue;
 
-        if (((DataCurve *)it)->plotAssociation().contains(QRegExp("\b" + s + "\b")))
+        if (((DataCurve *)it)->plotAssociation().contains(re))
             removeCurve(i);
     }
     d_plot->replot();
@@ -3541,6 +3556,7 @@ void Graph::removeCurve(int index)
     }
     c_type.resize(n_curves);
     c_keys.resize(n_curves);
+    emit curveRemoved();
     emit modifiedGraph();
 }
 
@@ -3559,11 +3575,7 @@ void Graph::removeLegendItem(int index)
     }
 
     QString text = mrk->text();
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
     QStringList items = text.split("\n", Qt::SkipEmptyParts);
-#else
-    QStringList items = text.split("\n", QString::SkipEmptyParts);
-#endif
 
     if (index >= (int)items.count())
         return;
@@ -3573,16 +3585,17 @@ void Graph::removeLegendItem(int index)
         items.removeAll(l[0]); // remove the corresponding legend string
     text = items.join("\n") + "\n";
 
-    QRegExp itemCmd("\\\\c\\{(\\d+)\\}");
+    QRegularExpression itemCmd("\\\\c\\{(\\d+)\\}");
+    QRegularExpressionMatch itemMatch;
     int pos = 0;
-    while ((pos = itemCmd.indexIn(text, pos)) != -1) {
-        int nr = itemCmd.cap(1).toInt();
+    while ((pos = reIndexIn(itemCmd, text, itemMatch, pos)) != -1) {
+        int nr = itemMatch.captured(1).toInt();
         if (nr > index) {
             QString subst = QString("\\c{") + QString::number(nr - 1) + "}";
-            text.replace(pos, itemCmd.matchedLength(), subst);
+            text.replace(pos, itemMatch.capturedLength(), subst);
             pos += subst.length();
         } else
-            pos += itemCmd.matchedLength();
+            pos += itemMatch.capturedLength();
     }
 
     mrk->setText(text);
@@ -3635,7 +3648,7 @@ bool Graph::zoomOn()
     return (d_zoomer[0]->isEnabled() || d_zoomer[1]->isEnabled());
 }
 
-void Graph::zoomed(const QwtDoubleRect &)
+void Graph::zoomed(const QRectF &)
 {
     emit modifiedGraph();
 }
@@ -3645,8 +3658,9 @@ void Graph::zoom(bool on)
     d_zoomer[0]->setEnabled(on);
     d_zoomer[1]->setEnabled(on);
     for (int i = 0; i < n_curves; i++) {
-        Spectrogram *sp = (Spectrogram *)this->curve(i);
-        if (sp && sp->rtti() == QwtPlotItem::Rtti_PlotSpectrogram) {
+        QwtPlotItem *it = this->plotItem(i);
+        if (it && it->rtti() == QwtPlotItem::Rtti_PlotSpectrogram) {
+            Spectrogram *sp = static_cast<Spectrogram *>(it);
             if (sp->colorScaleAxis() == QwtPlot::xBottom || sp->colorScaleAxis() == QwtPlot::yLeft)
                 d_zoomer[0]->setEnabled(false);
             else
@@ -3693,7 +3707,7 @@ ImageMarker *Graph::addImage(ImageMarker *mrk)
     d_images[imagesOnPlot - 1] = d_plot->insertMarker(mrk2);
 
     mrk2->setBoundingRect(mrk->xValue(), mrk->yValue(), mrk->right(), mrk->bottom());
-    return mrk;
+    return mrk2;
 }
 
 ImageMarker *Graph::addImage(const QString &fileName)
@@ -3768,7 +3782,7 @@ bool Graph::modifyFunctionCurve(ApplicationWindow *parent, int curve, int type,
                                 const QStringList &formulas, const QString &var,
                                 QList<double> &ranges, int points)
 {
-    FunctionCurve *c = (FunctionCurve *)this->curve(curve);
+    auto *c = dynamic_cast<FunctionCurve *>(this->curve(curve));
     if (!c)
         return false;
 
@@ -3778,6 +3792,7 @@ bool Graph::modifyFunctionCurve(ApplicationWindow *parent, int curve, int type,
 
     FunctionCurve backup(parent);
     backup.copy(c);
+    const int oldPoints = c->dataSize();
 
     c->setFunctionType((FunctionCurve::FunctionType)type);
     c->setRange(ranges[0], ranges[1]);
@@ -3785,7 +3800,7 @@ bool Graph::modifyFunctionCurve(ApplicationWindow *parent, int curve, int type,
     c->setVariable(var);
     if (!c->loadData(points)) {
         c->copy(&backup);
-        c->loadData(points);
+        c->loadData(oldPoints);
         return false;
     }
 
@@ -3872,54 +3887,59 @@ bool Graph::insertFunctionCurve(ApplicationWindow *parent, const QStringList &fu
         // thus, it's safe to assume every version from 0.1.5 on uses the new format,
         // even though 0.2.0 doesn't actually contain the revised code yet
         type = curve[0].toInt();
-        name = curve[1];
-        var = curve[2];
-        ranges += curve[3].toDouble();
-        ranges += curve[4].toDouble();
+        const int n = curve.size();
+        if (n < 5) // a damaged line
+            return false;
+        name = curve.mid(1, n - 4).join(","); // a name may have commas
+        var = curve[n - 3];
+        ranges += curve[n - 2].toDouble();
+        ranges += curve[n - 1].toDouble();
 
-        formulas << func_spec[1];
+        formulas << func_spec.value(1);
         if (type != FunctionCurve::Normal)
-            formulas << func_spec[2];
+            formulas << func_spec.value(2);
 
     } else if (fileVersion < 87) {
-        if (curve[0][0] == 'f') {
+        if (curve[0].startsWith('f')) {
             type = FunctionCurve::Normal;
             formulas += curve[0].section('=', 1, 1);
-            var = curve[1];
-            ranges += curve[2].toDouble();
-            ranges += curve[3].toDouble();
-        } else if (curve[0][0] == 'X') {
+            var = curve.value(1);
+            ranges += curve.value(2).toDouble();
+            ranges += curve.value(3).toDouble();
+        } else if (curve[0].startsWith('X')) {
             type = FunctionCurve::Parametric;
             formulas += curve[0].section('=', 1, 1);
-            formulas += curve[1].section('=', 1, 1);
-            var = curve[2];
-            ranges += curve[3].toDouble();
-            ranges += curve[4].toDouble();
-        } else if (curve[0][0] == 'R') {
+            formulas += curve.value(1).section('=', 1, 1);
+            var = curve.value(2);
+            ranges += curve.value(3).toDouble();
+            ranges += curve.value(4).toDouble();
+        } else if (curve[0].startsWith('R')) {
             type = FunctionCurve::Polar;
             formulas += curve[0].section('=', 1, 1);
-            formulas += curve[1].section('=', 1, 1);
-            var = curve[2];
-            ranges += curve[3].toDouble();
-            ranges += curve[4].toDouble();
+            formulas += curve.value(1).section('=', 1, 1);
+            var = curve.value(2);
+            ranges += curve.value(3).toDouble();
+            ranges += curve.value(4).toDouble();
         }
     } else {
         type = curve[0].toInt();
-        name = curve[1];
+        name = curve.value(1);
 
         if (type == FunctionCurve::Normal) {
-            formulas << curve[2];
-            var = curve[3];
-            ranges += curve[4].toDouble();
-            ranges += curve[5].toDouble();
+            formulas << curve.value(2);
+            var = curve.value(3);
+            ranges += curve.value(4).toDouble();
+            ranges += curve.value(5).toDouble();
         } else if (type == FunctionCurve::Polar || type == FunctionCurve::Parametric) {
-            formulas << curve[2];
-            formulas << curve[3];
-            var = curve[4];
-            ranges += curve[5].toDouble();
-            ranges += curve[6].toDouble();
+            formulas << curve.value(2);
+            formulas << curve.value(3);
+            var = curve.value(4);
+            ranges += curve.value(5).toDouble();
+            ranges += curve.value(6).toDouble();
         }
     }
+    if (ranges.size() < 2) // a damaged line
+        return false;
     return addFunctionCurve(parent, type, formulas, var, ranges, points, name);
 }
 
@@ -3947,8 +3967,8 @@ void Graph::createTable(const QwtPlotCurve *curve)
     xCol->setPlotDesignation(SciDAVis::X);
     yCol->setPlotDesignation(SciDAVis::Y);
     for (int i = 0; i < size; i++) {
-        xCol->setValueAt(i, curve->x(i));
-        yCol->setValueAt(i, curve->y(i));
+        xCol->setValueAt(i, curveX(curve, i));
+        yCol->setValueAt(i, curveY(curve, i));
     }
     QString legend = tr("Data set generated from curve") + ": " + curve->title().text();
     emit createTable(tr("Curve data %1").arg(1), legend, QList<Column *>() << xCol << yCol);
@@ -4166,7 +4186,7 @@ Qt::BrushStyle Graph::getBrushStyle(int style)
         brushStyle = Qt::Dense7Pattern;
         break;
     default:
-        throw runtime_error("invalid brush style");
+        brushStyle = Qt::SolidPattern;
     }
     return brushStyle;
 }
@@ -4193,6 +4213,9 @@ Qt::PenStyle Graph::getPenStyle(int style)
 {
     Qt::PenStyle linePen;
     switch (style) {
+    case -1: // a script can take the line away; it is saved so
+        linePen = Qt::NoPen;
+        break;
     case 0:
         linePen = Qt::SolidLine;
         break;
@@ -4211,8 +4234,8 @@ Qt::PenStyle Graph::getPenStyle(int style)
     case 5:
         linePen = Qt::CustomDashLine;
         break;
-    default:
-        throw runtime_error("invalid pen style");
+    default: // a damaged file or one of a newer version: not a reason to lose the project
+        linePen = Qt::SolidLine;
     }
     return linePen;
 }
@@ -4273,8 +4296,8 @@ void Graph::showPlotErrorMessage(QWidget *parent, const QStringList &emptyColumn
 void Graph::showTitleContextMenu()
 {
     QMenu titleMenu(this);
-    titleMenu.addAction(QPixmap(":/cut.xpm"), tr("&Cut"), this, SLOT(cutTitle()));
-    titleMenu.addAction(QPixmap(":/copy.xpm"), tr("&Copy"), this, SLOT(copyTitle()));
+    titleMenu.addAction(themeIcon("cut", ":/cut.xpm"), tr("&Cut"), this, SLOT(cutTitle()));
+    titleMenu.addAction(themeIcon("copy", ":/copy.xpm"), tr("&Copy"), this, SLOT(copyTitle()));
     titleMenu.addAction(tr("&Delete"), this, SLOT(removeTitle()));
     titleMenu.addSeparator();
     titleMenu.addAction(tr("&Properties..."), this, SIGNAL(viewTitleDialog()));
@@ -4319,8 +4342,8 @@ void Graph::showAxisTitleMenu(int axis)
     selectedAxis = axis;
 
     QMenu titleMenu(this);
-    titleMenu.addAction(QPixmap(":/cut.xpm"), tr("&Cut"), this, SLOT(cutAxisTitle()));
-    titleMenu.addAction(QPixmap(":/copy.xpm"), tr("&Copy"), this, SLOT(copyAxisTitle()));
+    titleMenu.addAction(themeIcon("cut", ":/cut.xpm"), tr("&Cut"), this, SLOT(cutAxisTitle()));
+    titleMenu.addAction(themeIcon("copy", ":/copy.xpm"), tr("&Copy"), this, SLOT(copyAxisTitle()));
     titleMenu.addAction(tr("&Delete"), this, SLOT(removeAxisTitle()));
     titleMenu.addSeparator();
     switch (axis) {
@@ -4349,12 +4372,13 @@ void Graph::showAxisContextMenu(int axis)
     selectedAxis = axis;
 
     QMenu menu(this);
-    menu.addAction(QPixmap(":/unzoom.xpm"), tr("&Rescale to show all"), this, SLOT(setAutoScale()),
+    menu.addAction(themeIcon("unzoom", ":/unzoom.xpm"), tr("&Rescale to show all"), this, SLOT(setAutoScale()),
                    tr("Ctrl+Shift+R"));
     menu.addSeparator();
     menu.addAction(tr("&Hide axis"), this, SLOT(hideSelectedAxis()));
 
     QAction *gridsID = menu.addAction(tr("&Show grids"), this, SLOT(showGrids()));
+    gridsID->setCheckable(true);
     if (axis == QwtScaleDraw::LeftScale || axis == QwtScaleDraw::RightScale) {
         if (d_plot->grid()->yEnabled())
             gridsID->setChecked(true);
@@ -4433,7 +4457,7 @@ void Graph::copy(ApplicationWindow *parent, Graph *g)
 
     setBackgroundColor(plot->paletteBackgroundColor());
     setFrame(plot->lineWidth(), plot->frameColor());
-    setCanvasBackground(plot->canvasBackground());
+    setCanvasBackground(plot->canvasBackground().color());
 
     enableAxes(g->enabledAxes());
     setAxesColors(g->axesColors());
@@ -4445,6 +4469,8 @@ void Graph::copy(ApplicationWindow *parent, Graph *g)
     d_plot->setTitle(g->plotWidget()->title());
 
     drawCanvasFrame(g->framed(), g->canvasFrameWidth(), g->canvasFrameColor());
+    static_cast<QwtPlotCanvas *>(d_plot->canvas()) // plotPie() draws a frame here
+            ->setLineWidth(static_cast<QwtPlotCanvas *>(plot->canvas())->lineWidth());
 
     for (i = 0; i < 4; i++) {
         setAxisTitle(i, g->axisTitle(i));
@@ -4519,32 +4545,34 @@ void Graph::copy(ApplicationWindow *parent, Graph *g)
             } else if (style == Box) {
                 c = new BoxCurve(cv->table(), cv->title().text(), cv->startRow(), cv->endRow());
                 ((BoxCurve *)c)->copy((const BoxCurve *)cv);
-                QwtSingleArrayData dat(x[0], y, n);
+                QwtSingleArrayData dat(n > 0 ? x[0] : 0.0, y, n);
                 c->setData(dat);
             } else
                 c = new DataCurve(cv->table(), cv->xColumnName(), cv->title().text(),
                                   cv->startRow(), cv->endRow());
 
+            if (!c)
+                continue;
             c_keys.resize(++n_curves);
-            c_keys[i] = d_plot->insertCurve(c);
+            c_keys[n_curves - 1] = d_plot->insertCurve(c);
 
             c_type.resize(n_curves);
-            c_type[i] = g->curveType(i);
+            c_type[n_curves - 1] = g->curveType(i);
 
-            if (c_type[i] != Box && c_type[i] != ErrorBars)
+            if (c_type[n_curves - 1] != Box && c_type[n_curves - 1] != ErrorBars)
                 c->setData(x.data(), y.data(), n);
 
             c->setPen(cv->pen());
             c->setBrush(cv->brush());
             c->setStyle(cv->style());
-            c->setSymbol(cv->symbol());
+            c->setSymbol(curveSymbol(cv));
 
             if (cv->testCurveAttribute(QwtPlotCurve::Fitted))
                 c->setCurveAttribute(QwtPlotCurve::Fitted, true);
             else if (cv->testCurveAttribute(QwtPlotCurve::Inverted))
                 c->setCurveAttribute(QwtPlotCurve::Inverted, true);
 
-            c->setAxis(cv->xAxis(), cv->yAxis());
+            c->setAxes(cv->xAxis(), cv->yAxis());
             c->setVisible(cv->isVisible());
 
             QList<QwtPlotCurve *> lst = g->fitCurvesList();
@@ -4553,7 +4581,7 @@ void Graph::copy(ApplicationWindow *parent, Graph *g)
         } else if (it->rtti() == QwtPlotItem::Rtti_PlotSpectrogram) {
             Spectrogram *sp = ((Spectrogram *)it)->copy();
             c_keys.resize(++n_curves);
-            c_keys[i] = d_plot->insertCurve(sp);
+            c_keys[n_curves - 1] = d_plot->insertCurve(sp);
 
             sp->showColorScale(((Spectrogram *)it)->colorScaleAxis(),
                                ((Spectrogram *)it)->hasColorScale());
@@ -4561,7 +4589,7 @@ void Graph::copy(ApplicationWindow *parent, Graph *g)
             sp->setVisible(it->isVisible());
 
             c_type.resize(n_curves);
-            c_type[i] = g->curveType(i);
+            c_type[n_curves - 1] = g->curveType(i);
         }
     }
 
@@ -4602,9 +4630,9 @@ void Graph::copy(ApplicationWindow *parent, Graph *g)
             continue;
 
         QwtScaleEngine *sc_engine = 0;
-        if (se->transformation()->type() == QwtScaleTransformation::Log10)
-            sc_engine = new QwtLog10ScaleEngine();
-        else if (se->transformation()->type() == QwtScaleTransformation::Linear)
+        if (isLogEngine(se))
+            sc_engine = new QwtLogScaleEngine(10);
+        else if (!isLogEngine(se))
             sc_engine = new QwtLinearScaleEngine();
 
         int majorTicks = plot->axisMaxMajor(i);
@@ -4612,8 +4640,8 @@ void Graph::copy(ApplicationWindow *parent, Graph *g)
         d_plot->setAxisMaxMajor(i, majorTicks);
         d_plot->setAxisMaxMinor(i, minorTicks);
 
-        const QwtScaleDiv *sd = plot->axisScaleDiv(i);
-        QwtValueList lst = sd->ticks(QwtScaleDiv::MajorTick);
+        const QwtScaleDiv *sd = &plot->axisScaleDiv(i);
+        QList<double> lst = sd->ticks(QwtScaleDiv::MajorTick);
 
         d_user_step[i] = g->axisStep(i);
 
@@ -4660,6 +4688,8 @@ void Graph::copy(ApplicationWindow *parent, Graph *g)
             insertTextMarker(mrk);
     }
 
+    selectedMarker = -1; // insertTextMarker() selects, but nothing was selected by the user in the copy
+
     QVector<int> l = g->lineMarkerKeys();
     for (i = 0; i < (int)l.size(); i++) {
         ArrowMarker *lmrk = (ArrowMarker *)g->arrow(l[i]);
@@ -4681,7 +4711,7 @@ void Graph::plotBoxDiagram(Table *w, const QStringList &names, int startRow, int
 
     for (int j = 0; j < (int)names.count(); j++) {
         BoxCurve *c = new BoxCurve(w, names[j], startRow, endRow);
-        c->setData(QwtSingleArrayData(double(j + 1), QwtArray<double>(), 0));
+        c->setData(QwtSingleArrayData(double(j + 1), QVector<double>(), 0));
         c->loadData();
 
         c_keys.resize(++n_curves);
@@ -4690,7 +4720,7 @@ void Graph::plotBoxDiagram(Table *w, const QStringList &names, int startRow, int
         c_type[n_curves - 1] = Box;
 
         c->setPen(QPen(ColorButton::color(j), 1));
-        c->setSymbol(QwtSymbol(QwtSymbol::NoSymbol, QBrush(), QPen(ColorButton::color(j), 1),
+        c->setSymbol(Symbol(QwtSymbol::NoSymbol, QBrush(), QPen(ColorButton::color(j), 1),
                                QSize(7, 7)));
     }
 
@@ -4720,22 +4750,22 @@ void Graph::setCurveStyle(int index, int s)
 
     if (s == 5) // ancient spline style in Qwt 4.2.0
     {
-        s = QwtPlotCurve::Lines;
+        s = 1;
         c->setCurveAttribute(QwtPlotCurve::Fitted, true);
         c_type[index] = Spline;
-    } else if (s == QwtPlotCurve::Lines)
+    } else if (s == 1) // lines
         c->setCurveAttribute(QwtPlotCurve::Fitted, false);
     else if (s == 6) // Vertical Steps
     {
-        s = QwtPlotCurve::Steps;
+        s = 3;
         c->setCurveAttribute(QwtPlotCurve::Inverted, true);
         c_type[index] = VerticalSteps;
-    } else if (s == QwtPlotCurve::Steps) // Horizontal Steps
+    } else if (s == 3) // Horizontal Steps
     {
         c->setCurveAttribute(QwtPlotCurve::Inverted, false);
         c_type[index] = HorizontalSteps;
     }
-    c->setStyle((QwtPlotCurve::CurveStyle)s);
+    c->setStyle(curveStyleFromInt(s));
 }
 
 void Graph::setCurveSymbol(int index, const QwtSymbol &s)
@@ -4744,7 +4774,7 @@ void Graph::setCurveSymbol(int index, const QwtSymbol &s)
     if (!c)
         return;
 
-    c->setSymbol(s);
+    c->setSymbol(Symbol(s).clone());
 }
 
 void Graph::setCurvePen(int index, const QPen &p)
@@ -4779,8 +4809,8 @@ void Graph::openBoxDiagram(Table *w, const QStringList &l, int fileVersion)
     }
 
     BoxCurve *c = new BoxCurve(w, l[2], startRow, endRow);
-    c->setData(QwtSingleArrayData(l[1].toDouble(), QwtArray<double>(), 0));
-    c->setData(QwtSingleArrayData(l[1].toDouble(), QwtArray<double>(), 0));
+    c->setData(QwtSingleArrayData(l[1].toDouble(), QVector<double>(), 0));
+    c->setData(QwtSingleArrayData(l[1].toDouble(), QVector<double>(), 0));
     c->loadData();
 
     c_keys.resize(++n_curves);
@@ -4865,6 +4895,16 @@ QString Graph::parentPlotName()
     return QString(w->objectName());
 }
 
+const QList<QColor> &Graph::autoColors()
+{
+    // Colour-blind friendly sequence (Okabe-Ito); the first curve stays black. Colours outside
+    // the old fixed palette are stored as rgba, which project files already support.
+    static const QList<QColor> colors { QColor("#000000"), QColor("#D55E00"), QColor("#0072B2"),
+                                        QColor("#009E73"), QColor("#CC79A7"), QColor("#E69F00"),
+                                        QColor("#56B4E9"), QColor("#7F7F7F") };
+    return colors;
+}
+
 void Graph::guessUniqueCurveLayout(int &colorIndex, int &symbolIndex)
 {
     colorIndex = 0;
@@ -4881,23 +4921,20 @@ void Graph::guessUniqueCurveLayout(int &colorIndex, int &symbolIndex)
         }
     }
 
+    int plainCurves = 0;
     for (int i = 0; i < n_curves; i++) {
         const QwtPlotCurve *c = curve(i);
         if (c && c->rtti() == QwtPlotItem::Rtti_PlotCurve) {
-            int index = ColorButton::colorIndex(c->pen().color());
-            if (index > colorIndex)
-                colorIndex = index;
+            ++plainCurves;
 
-            QwtSymbol symb = c->symbol();
-            index = SymbolBox::symbolIndex(symb.style());
+            Symbol symb = curveSymbol(c);
+            int index = SymbolBox::symbolIndex(symb.style());
             if (index > symbolIndex)
                 symbolIndex = index;
         }
     }
-    if (n_curves > 1)
-        colorIndex = (colorIndex + 1) % 16;
-    if (colorIndex == 13) // avoid white invisible curves
-        colorIndex = 0;
+    const int k = plainCurves > 0 ? plainCurves - 1 : 0; // the new curve is already counted
+    colorIndex = int(ColorButton::colorIndex(autoColors()[k % autoColors().size()]));
 
     symbolIndex = (symbolIndex + 1) % 15;
     if (!symbolIndex)
@@ -4943,13 +4980,13 @@ void Graph::plotSpectrogram(Matrix *m, CurveType type)
 
     QwtScaleWidget *rightAxis = d_plot->axisWidget(QwtPlot::yRight);
     rightAxis->setColorBarEnabled(type != ContourMap);
-    rightAxis->setColorMap(d_spectrogram->data().range(), d_spectrogram->colorMap());
+    rightAxis->setColorMap(d_spectrogram->data()->interval(Qt::ZAxis), d_spectrogram->linearColorMap().clone());
 
     d_plot->setAxisScale(QwtPlot::xBottom, m->xStart(), m->xEnd());
     d_plot->setAxisScale(QwtPlot::yLeft, m->yStart(), m->yEnd());
 
-    d_plot->setAxisScale(QwtPlot::yRight, d_spectrogram->data().range().minValue(),
-                         d_spectrogram->data().range().maxValue());
+    d_plot->setAxisScale(QwtPlot::yRight, d_spectrogram->data()->interval(Qt::ZAxis).minValue(),
+                         d_spectrogram->data()->interval(Qt::ZAxis).maxValue());
     d_plot->enableAxis(QwtPlot::yRight, type != ContourMap);
 
     d_plot->replot();
@@ -4989,7 +5026,7 @@ void Graph::restoreSpectrogram(ApplicationWindow *app, const QStringList &lst)
             QColor color2 =
                     QColor(COLORVALUE(s.remove("<MaxColor>").remove("</MaxColor>").trimmed()));
 
-            QwtLinearColorMap colorMap = QwtLinearColorMap(color1, color2);
+            LinearColorMap colorMap = LinearColorMap(color1, color2);
             colorMap.setMode((QwtLinearColorMap::Mode)mode);
 
             s = *(++line);
@@ -5015,7 +5052,7 @@ void Graph::restoreSpectrogram(ApplicationWindow *app, const QStringList &lst)
                 s = (*(++line)).trimmed();
                 int defaultPen = s.remove("<DefaultPen>").remove("</DefaultPen>").toInt();
                 if (!defaultPen)
-                    sp->setDefaultContourPen(Qt::NoPen);
+                    sp->setDefaultContourPen(QPen(Qt::NoPen));
                 else {
                     s = (*(++line)).trimmed();
                     QColor c = QColor(COLORVALUE(s.remove("<PenColor>").remove("</PenColor>")));
@@ -5088,7 +5125,7 @@ void Graph::setAntialiasing(bool on, bool update)
     if (update) {
         QList<int> curve_keys = d_plot->curveKeys();
         for (int i = 0; i < (int)curve_keys.count(); i++) {
-            QwtPlotItem *c = d_plot->curve(curve_keys[i]);
+            QwtPlotItem *c = d_plot->plotItem(curve_keys[i]);
             if (c)
                 c->setRenderHint(QwtPlotItem::RenderAntialiased, d_antialiasing);
         }
@@ -5158,12 +5195,13 @@ void Graph::updateCurveNames(const QString &oldName, const QString &newName, boo
     if (legendMarkerID >= 0) { // update legend
         Legend *mrk = (Legend *)d_plot->marker(legendMarkerID);
         if (mrk) {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
             QStringList lst = mrk->text().split("\n", Qt::SkipEmptyParts);
-#else
-            QStringList lst = mrk->text().split("\n", QString::SkipEmptyParts);
-#endif
-            lst.replaceInStrings(oldName, newName);
+            // names of columns, not other words that contain the old name
+            const QRegularExpression re("(?<![\\w-])" + QRegularExpression::escape(oldName)
+                                                + (updateTableName ? "(?=_)" : "(?![\\w-])"),
+                                        QRegularExpression::UseUnicodePropertiesOption);
+            QString name = newName;
+            lst.replaceInStrings(re, name.replace("\\", "\\\\"));
             mrk->setText(lst.join("\n"));
             d_plot->replot();
         }
@@ -5238,12 +5276,11 @@ int Graph::visibleCurves()
     return c;
 }
 
-QPrinter::PageSize Graph::minPageSize(const QPrinter &printer, const QRect &r)
+QPageSize::PageSizeId Graph::minPageSize(const QPrinter &printer, const QRect &r)
 {
-    double x_margin = 0.2 / 2.54 * printer.logicalDpiX(); // 2 mm margins
-    double y_margin = 0.2 / 2.54 * printer.logicalDpiY();
-    double w_mm = 2 * x_margin + (double)(r.width()) / (double)printer.logicalDpiX() * 25.4;
-    double h_mm = 2 * y_margin + (double)(r.height()) / (double)printer.logicalDpiY() * 25.4;
+    const double margin_mm = 2.0; // 2 mm margins
+    double w_mm = 2 * margin_mm + (double)(r.width()) / (double)printer.logicalDpiX() * 25.4;
+    double h_mm = 2 * margin_mm + (double)(r.height()) / (double)printer.logicalDpiY() * 25.4;
 
     int w, h;
     if (w_mm / h_mm > 1) {
@@ -5254,61 +5291,61 @@ QPrinter::PageSize Graph::minPageSize(const QPrinter &printer, const QRect &r)
         w = (int)ceil(h_mm);
     }
 
-    QPrinter::PageSize size = QPrinter::A5;
+    QPageSize::PageSizeId size = QPageSize::A5;
     if (w < 45 && h < 32)
-        size = QPrinter::B10;
+        size = QPageSize::B10;
     else if (w < 52 && h < 37)
-        size = QPrinter::A9;
+        size = QPageSize::A9;
     else if (w < 64 && h < 45)
-        size = QPrinter::B9;
+        size = QPageSize::B9;
     else if (w < 74 && h < 52)
-        size = QPrinter::A8;
+        size = QPageSize::A8;
     else if (w < 91 && h < 64)
-        size = QPrinter::B8;
+        size = QPageSize::B8;
     else if (w < 105 && h < 74)
-        size = QPrinter::A7;
+        size = QPageSize::A7;
     else if (w < 128 && h < 91)
-        size = QPrinter::B7;
+        size = QPageSize::B7;
     else if (w < 148 && h < 105)
-        size = QPrinter::A6;
+        size = QPageSize::A6;
     else if (w < 182 && h < 128)
-        size = QPrinter::B6;
+        size = QPageSize::B6;
     else if (w < 210 && h < 148)
-        size = QPrinter::A5;
+        size = QPageSize::A5;
     else if (w < 220 && h < 110)
-        size = QPrinter::DLE;
+        size = QPageSize::DLE;
     else if (w < 229 && h < 163)
-        size = QPrinter::C5E;
+        size = QPageSize::C5E;
     else if (w < 241 && h < 105)
-        size = QPrinter::Comm10E;
+        size = QPageSize::Comm10E;
     else if (w < 257 && h < 182)
-        size = QPrinter::B5;
+        size = QPageSize::B5;
     else if (w < 279 && h < 216)
-        size = QPrinter::Letter;
+        size = QPageSize::Letter;
     else if (w < 297 && h < 210)
-        size = QPrinter::A4;
+        size = QPageSize::A4;
     else if (w < 330 && h < 210)
-        size = QPrinter::Folio;
+        size = QPageSize::Folio;
     else if (w < 356 && h < 216)
-        size = QPrinter::Legal;
+        size = QPageSize::Legal;
     else if (w < 364 && h < 257)
-        size = QPrinter::B4;
+        size = QPageSize::B4;
     else if (w < 420 && h < 297)
-        size = QPrinter::A3;
+        size = QPageSize::A3;
     else if (w < 515 && h < 364)
-        size = QPrinter::B3;
+        size = QPageSize::B3;
     else if (w < 594 && h < 420)
-        size = QPrinter::A2;
+        size = QPageSize::A2;
     else if (w < 728 && h < 515)
-        size = QPrinter::B2;
+        size = QPageSize::B2;
     else if (w < 841 && h < 594)
-        size = QPrinter::A1;
+        size = QPageSize::A1;
     else if (w < 1030 && h < 728)
-        size = QPrinter::B1;
+        size = QPageSize::B1;
     else if (w < 1189 && h < 841)
-        size = QPrinter::A0;
+        size = QPageSize::A0;
     else if (w < 1456 && h < 1030)
-        size = QPrinter::B0;
+        size = QPageSize::B0;
 
     return size;
 }
@@ -5333,9 +5370,9 @@ int Graph::mapToQwtAxis(int axis)
     return a;
 }
 
-void Graph::print(QPainter *painter, const QRect &plotRect, const QwtPlotPrintFilter &pfilter)
+void Graph::print(QPainter *painter, const QRect &plotRect)
 {
-    d_plot->print(painter, plotRect, pfilter);
+    d_plot->print(painter, plotRect);
 }
 
 void Graph::deselect()

@@ -30,6 +30,7 @@
 #define SMOOTHDIALOG_H
 
 #include <QDialog>
+#include <QPointer>
 
 class QPushButton;
 class QComboBox;
@@ -58,7 +59,7 @@ public slots:
     void activateCurve(const QString &curveName);
 
 private:
-    Graph *graph;
+    QPointer<Graph> graph;
     int smooth_method;
 };
 

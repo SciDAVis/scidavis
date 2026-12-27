@@ -30,6 +30,7 @@
 #define PLOTDIALOG_H
 
 #include <QDialog>
+#include <QPointer>
 #include <QTreeWidgetItem>
 #include "MultiLayer.h"
 
@@ -42,7 +43,7 @@ class QPushButton;
 class QSpinBox;
 class QTabWidget;
 class QWidget;
-class QStringList;
+#include <QStringList>
 class QGroupBox;
 class QDoubleSpinBox;
 class QRadioButton;
@@ -123,6 +124,9 @@ protected slots:
     void updateBackgroundTransparency(int alpha);
     void updateCanvasTransparency(int alpha);
     void updateAntialiasing(bool on);
+    void applyGrid();
+    void initAxisPage();
+    void applyAxes(); // grid page: write the controls to the layer(s)
     void updateBorder(int width);
     void pickBackgroundColor(QColor);
     void pickCanvasColor(QColor);
@@ -136,6 +140,8 @@ protected slots:
 
 private:
     void closeEvent(QCloseEvent *e);
+    //! Take the curves that are not in the graph any more out of the list
+    void dropRemovedCurves();
 
     void clearTabWidget();
     void initAxesPage();
@@ -156,11 +162,26 @@ private:
 
     QFont titleFont, legendFont, axesFont, numbersFont;
 
-    MultiLayer *d_ml;
+    QPointer<MultiLayer> d_ml;
     QStringList columnNames;
 
     QPushButton *btnTitle, *btnAxesLabels, *btnAxesNumbers, *btnLegend;
     ColorMapEditor *colorMapEditor;
+    void initGridPage();
+    QWidget *gridPage;
+    QWidget *axisPage;
+    struct AxisRow {
+        QCheckBox *show;
+        QLineEdit *from, *to;
+        QComboBox *major, *minor;
+        ColorButton *color;
+    } axRow[4];
+    QSpinBox *axMajLen, *axMinLen, *axLineWidth;
+    QCheckBox *axAllLayers;
+    QCheckBox *gridMajX, *gridMajY, *gridMinX, *gridMinY, *gridAllLayers;
+    ColorButton *gridMajColor, *gridMinColor;
+    QComboBox *gridMajStyle, *gridMinStyle;
+    QDoubleSpinBox *gridMajWidth, *gridMinWidth;
     QWidget *curvePlotTypeBox, *layerPage, *piePage, *fontsPage, *printPage;
     QTreeWidget *listBox;
     QCheckBox *boxAntialiasing, *boxAll, *boxScaleLayers, *boxPrintCrops;

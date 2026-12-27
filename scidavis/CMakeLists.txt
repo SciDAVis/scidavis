@@ -1,10 +1,13 @@
 set( RESOURCES
   "appicons.qrc"
   "icons.qrc"
+  "svgicons.qrc"
   )
 
 if( WIN32 )
   list( APPEND RESOURCES "scidavis.rc" )
+  # rebuild the resource file when the icon changes (the .rc only names it)
+  set_source_files_properties( "scidavis.rc" PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/icons/scidavis.ico" )
 endif()
 
 # Translation Files
@@ -28,6 +31,7 @@ set( TS_FILES
   "translations/scidavis_es.ts"
   "translations/scidavis_fr.ts"
   "translations/scidavis_ru.ts"
+  "translations/scidavis_uk.ts"
   "translations/scidavis_ja.ts"
   "translations/scidavis_sv.ts"
   "translations/scidavis_pt-br.ts"
@@ -38,7 +42,13 @@ set( TS_FILES
   "translations/scidavis_zh-tw.ts"
   )
 
-qt5_create_translation( QM_FILES "${CMAKE_SOURCE_DIR}/libscidavis" ${TS_FILES} )
+# Only compile the .ts files (lrelease). Extracting the strings is a separate, manual step
+# (target "update_translations") so that an ordinary build never rewrites the .ts files.
+qt_add_translation( QM_FILES ${TS_FILES} )
+add_custom_target( update_translations
+  COMMAND ${Qt6_LUPDATE_EXECUTABLE} "${CMAKE_SOURCE_DIR}/libscidavis/src" "${CMAKE_SOURCE_DIR}/scidavis/src"
+          -ts ${TS_FILES}
+  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" )
 
 #set( MACOSX_BUNDLE_PLIST scidavis/scidavis.app/Contents/Info.plist )
 #set( MACOSX_BUNDLE_ICON scidavis/scidavis.app/Contents/Resources/scidavis.icns )
@@ -51,8 +61,10 @@ add_executable( scidavis
   "${QM_FILES}"
   )
 
-# SciDAVis expects qm files to be in the translations directory. qt5_create_translation puts them somewhere else
-add_custom_command(TARGET scidavis COMMAND cp ${QM_FILES} translations)
+# SciDAVis expects qm files to be in the translations directory. qt_create_translation puts them somewhere else
+add_custom_command(TARGET scidavis POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E make_directory translations
+  COMMAND ${CMAKE_COMMAND} -E copy ${QM_FILES} translations)
 
 target_link_libraries( scidavis libscidavis )
 

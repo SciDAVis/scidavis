@@ -37,7 +37,7 @@
 
 #include <QWidget>
 
-class QPoint;
+#include <QPoint>
 class QImage;
 class ImageMarker;
 

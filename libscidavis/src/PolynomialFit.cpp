@@ -154,6 +154,7 @@ void PolynomialFit::fit()
     gsl_vector_free(c);
     gsl_vector_free(weights);
 
+    d_result_errors.clear(); // cached by errors()
     ApplicationWindow *app = (ApplicationWindow *)parent();
     if (app->writeFitResultsToLog)
         app->updateLog(logFitInfo(d_results, 0, 0, d_graph->parentPlotName()));
@@ -175,8 +176,7 @@ QString PolynomialFit::legendInfo()
             if (cj > 0 && !legend.isEmpty())
                 legend += "+";
 
-            QString s;
-            s.asprintf("%.5f", cj);
+            const QString s = QString::asprintf("%.5f", cj);
             if (s != "1.00000")
                 legend += QLocale().toString(cj, 'g', d_prec);
 
@@ -271,6 +271,7 @@ void LinearFit::fit()
     gsl_matrix_set(covar, 1, 1, cov11);
     gsl_matrix_set(covar, 1, 0, cov01);
 
+    d_result_errors.clear(); // cached by errors()
     ApplicationWindow *app = (ApplicationWindow *)parent();
     if (app->writeFitResultsToLog)
         app->updateLog(logFitInfo(d_results, 0, 0, d_graph->parentPlotName()));

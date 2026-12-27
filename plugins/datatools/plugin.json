@@ -1,0 +1,38 @@
+{
+  "id": "datatools",
+  "name": "Data tools",
+  "version": "1.0.0",
+  "scidavis": "3.6",
+  "author": "SciDAVis project",
+  "license": "GPL-2.0-or-later",
+  "module": "scidavisTools",
+  "order": -1,
+  "description": "Statistical tests, LOWESS smoothing, baseline correction and reading the points of a graph from a picture",
+  "actions": [
+    {
+      "id": "stats",
+      "menu": "analysis",
+      "call": "stats",
+      "text": "Statistical &tests..."
+    },
+    {
+      "id": "lowess",
+      "menu": "analysis",
+      "call": "lowess",
+      "text": "&LOWESS smoothing..."
+    },
+    {
+      "id": "baseline",
+      "menu": "analysis",
+      "call": "baseline",
+      "text": "&Baseline correction..."
+    },
+    {
+      "id": "digitizer",
+      "menu": "analysis",
+      "call": "digitizer",
+      "text": "Digitize &image...",
+      "tooltip": "Read the data points of a graph from a picture"
+    }
+  ]
+}

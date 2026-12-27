@@ -101,6 +101,15 @@ public:
     //! Set whether errors / exceptions are to be emitted or silently ignored
     void setEmitErrors(bool yes) { EmitErrors = yes; }
 
+    //! Delete the object, but never under its own running code: a script may change the scripting
+    //! language, and everybody then drops the scripts of the old one.
+    void release()
+    {
+        d_released = true;
+        if (!d_running)
+            deleteLater();
+    }
+
     /// true if running in batch - don't redirect stdio
     bool batchMode = false;
 
@@ -126,6 +135,19 @@ signals:
     void print(const QString &output);
 
 protected:
+    //! Marks the script as running for the scope, see release()
+    struct RunGuard
+    {
+        Script *script;
+        explicit RunGuard(Script *s) : script(s) { script->d_running++; }
+        ~RunGuard()
+        {
+            if (--script->d_running == 0 && script->d_released)
+                script->deleteLater();
+        }
+        Q_DISABLE_COPY(RunGuard)
+    };
+
     ScriptingEnv *Env;
     QString Code, Name;
     QObject *Context;
@@ -137,6 +159,10 @@ protected:
         if (EmitErrors)
             emit error(message, Name, lineNumber);
     }
+
+private:
+    int d_running = 0;
+    bool d_released = false;
 };
 
 //! keeps a static list of available interpreters and instantiates them on demand
@@ -158,7 +184,12 @@ public:
 class ScriptingChangeEvent : public QEvent
 {
 public:
-    ScriptingChangeEvent(ScriptingEnv *e) : QEvent(SCRIPTING_CHANGE_EVENT), env(e) { }
+    //! The event keeps the environment alive: a posted event may be delivered after the language was
+    //! changed once more, when nobody else uses this environment any longer.
+    ScriptingChangeEvent(ScriptingEnv *e) : QEvent(SCRIPTING_CHANGE_EVENT), env(e) { env->incref(); }
+    ~ScriptingChangeEvent() override { env->decref(); }
+    ScriptingChangeEvent(const ScriptingChangeEvent &) = delete;
+    ScriptingChangeEvent &operator=(const ScriptingChangeEvent &) = delete;
     ScriptingEnv *scriptingEnv() const { return env; }
     Type type() const { return SCRIPTING_CHANGE_EVENT; }
 

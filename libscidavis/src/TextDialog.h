@@ -147,6 +147,7 @@ protected:
     QTextEdit *textEditBox;
     QGroupBox *groupBox1, *groupBox2;
     QComboBox *alignmentBox;
+    int d_other_flags = 0; //!< of the title, besides left/centre/right
     TextFormatButtons *formatButtons;
     QSpinBox *boxBackgroundTransparency;
 };

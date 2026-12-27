@@ -30,11 +30,38 @@
 #define VECTORCURVE_H
 
 #include "PlotCurve.h"
+#include "QwtCompat.h"
 #include <qwt_plot.h>
 
 class QwtPlot;
 
 //! Vector curve class
+//! The end points (or angle/magnitude pairs) of the vectors: two arrays of equal length.
+class VectorEndData
+{
+public:
+    VectorEndData(const QVector<double> &x, const QVector<double> &y) : d_x(x), d_y(y) {}
+    double x(int i) const { return d_x[i]; }
+    double y(int i) const { return d_y[i]; }
+    int size() const { return qMin(d_x.size(), d_y.size()); }
+    QRectF boundingRect() const
+    {
+        if (size() == 0)
+            return QRectF();
+        double l = d_x[0], r = d_x[0], t = d_y[0], b = d_y[0];
+        for (int i = 1; i < size(); ++i) {
+            l = qMin(l, d_x[i]);
+            r = qMax(r, d_x[i]);
+            t = qMin(t, d_y[i]);
+            b = qMax(b, d_y[i]);
+        }
+        return QRectF(QPointF(l, t), QPointF(r, b));
+    }
+
+private:
+    QVector<double> d_x, d_y;
+};
+
 class VectorCurve : public DataCurve
 {
 public:
@@ -48,10 +75,9 @@ public:
 
     void copy(const VectorCurve *vc);
 
-    QwtDoubleRect boundingRect() const;
+    QRectF boundingRect() const;
 
-    void draw(QPainter *painter, const QwtScaleMap &xMap, const QwtScaleMap &yMap, int from,
-              int to) const;
+    void drawSeries(QPainter *painter, const QwtScaleMap &xMap, const QwtScaleMap &yMap, const QRectF &canvasRect, int from, int to) const override;
 
     void drawVector(QPainter *painter, const QwtScaleMap &xMap, const QwtScaleMap &yMap, int from,
                     int to) const;
@@ -62,7 +88,7 @@ public:
     QString vectorEndXAColName() { return d_end_x_a; };
     QString vectorEndYMColName() { return d_end_y_m; };
     void setVectorEnd(const QString &xColName, const QString &yColName);
-    void setVectorEnd(const QwtArray<double> &x, const QwtArray<double> &y);
+    void setVectorEnd(const QVector<double> &x, const QVector<double> &y);
 
     int width();
     void setWidth(int w);
@@ -89,7 +115,7 @@ public:
     void updateColumnNames(const QString &oldName, const QString &newName, bool updateTableName);
 
 protected:
-    QwtArrayData *vectorEnd;
+    VectorEndData *vectorEnd;
     QPen pen;
     bool filledArrow;
     int d_headLength, d_headAngle, d_position;

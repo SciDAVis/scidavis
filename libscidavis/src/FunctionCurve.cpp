@@ -27,6 +27,7 @@
  *                                                                         *
  ***************************************************************************/
 #include "FunctionCurve.h"
+#include "ErrorBox.h"
 
 #include <QMessageBox>
 
@@ -144,6 +145,7 @@ bool FunctionCurve::loadData(int points)
 
 void FunctionCurve::scriptError(const QString &message, const QString &scriptName, int lineNumber)
 {
+    ArrowCursorScope arrow;
     QMessageBox::critical(0, tr("Input function error"),
                           QString("%1:%2\n\n%3").arg(scriptName).arg(lineNumber).arg(message));
 }

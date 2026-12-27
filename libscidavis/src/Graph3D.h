@@ -126,6 +126,9 @@ public slots:
     void setBoxed();
     void setNoAxes();
     bool isOrthogonal() { return sp->ortho(); };
+    //! Scale of an axis (0 = X, 1 = Y, 2 = Z): 0 is linear, 1 is logarithmic
+    void setScaleType(int axis, int type);
+    int axisScaleType(int axis) const { return scaleType[axis]; }
     void setOrtho(bool on = true) { sp->setOrtho(on); };
 
     QStringList axesLabels() { return labels; };

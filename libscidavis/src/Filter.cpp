@@ -110,7 +110,7 @@ void Filter::setDataCurve(const int curve, double start, double end)
 
     std::vector<double> temp(d_curve->dataSize());
     for (auto ii=0; d_curve->dataSize() > ii; ++ii )
-        temp[ii]=d_curve->x(ii);
+        temp[ii]=curveX(d_curve, ii);
 
     d_indices = getIndices(temp, start, end, d_sort_data);
 
@@ -129,8 +129,8 @@ void Filter::setDataCurve(const int curve, double start, double end)
 
     for (auto ii=0u; d_indices.size() > ii; ++ii )
     {
-        d_x[ii]=d_curve->x(d_indices[ii]);
-        d_y[ii]=d_curve->y(d_indices[ii]);
+        d_x[ii]=curveX(d_curve, d_indices[ii]);
+        d_y[ii]=curveY(d_curve, d_indices[ii]);
     }
 
     if (!isDataAcceptable()) {

@@ -43,6 +43,10 @@ class PythonScripting : public ScriptingEnv
 
 public:
     static const char *langName;
+    //! True if a bundled Python (<exe dir>/python/lib/python3.x) exists. Without it the
+    //! interpreter must not be started: Python aborts the whole process when its library is missing.
+    static bool available();
+    static QString bundledHome();
     PythonScripting(ApplicationWindow *parent, bool batch = false);
     ~PythonScripting();
     static ScriptingEnv *constructor(ApplicationWindow *parent, bool batch = false)
@@ -53,6 +57,9 @@ public:
     void redirectStdIO() override;
 
     void write(const QString &text) { emit print(text); }
+    //! sys.stdout / sys.stderr protocol, needed by IPython
+    void flush() { }
+    bool isatty() { return false; }
 
     //! like str(object) in Python
     /**
@@ -99,8 +106,17 @@ public:
     PyObject *globalDict() { return globals; }
     PyObject *sysDict() { return sys; }
 
+    //! To be called (with the GIL) when obj, used as sys.stdout / sys.stderr, is destroyed: the streams
+    //! go to a living object, and Python code that still holds obj gets an exception, not a crash.
+    static void detachOutput(QObject *obj);
+    //! A finished script restores the stream it found (new reference in saved). If that was this
+    //! environment and the script changed the language meanwhile, the newer environment is right.
+    void keepNewOutput(PyObject *&saved);
+
 private:
     bool loadInitFile(const QString &path);
+    //! make this environment sys.stdout and sys.stderr
+    void takeOutput();
 
     PyObject *globals; // PyDict of global environment
     PyObject *math; // PyDict of math functions

@@ -32,6 +32,8 @@
 #define WIDGET_H
 
 #include <QMdiSubWindow>
+#include <QPointer>
+#include <QMdiArea>
 class QEvent;
 class QCloseEvent;
 class QString;
@@ -109,6 +111,13 @@ public:
     QString aspect();
     //! Return the window status flag (hidden, normal, minimized or maximized)
     Status status() { return w_status; };
+    //! true while the window is being taken out of the MDI area (hidden in tabbed mode)
+    bool isLeavingArea() const { return d_leaving; }
+    //! hide(); in tabbed mode the window also leaves the tab bar
+    void hideInTabs();
+    //! A deleted table or matrix waits for Undo: out of the program, and not maximized, or Qt would show
+    //! it as a window of its own at the next change of the style (QMdiSubWindow::event())
+    void putAway();
     //! Set the window status flag (hidden, normal, minimized or maximized)
     void setStatus(Status s);
 
@@ -134,6 +143,7 @@ public:
     void closeEvent(QCloseEvent *);
     //! Toggle the "ask on close" flag
     void askOnCloseEvent(bool ask) { askOnClose = ask; };
+    bool asksOnClose() const { return askOnClose; }
     //! Customizes title bar's context menu)
     void contextMenuEvent(QContextMenuEvent *e);
 
@@ -168,8 +178,9 @@ protected slots:
 
 protected:
     virtual void changeEvent(QEvent *event);
+    void setVisible(bool visible) override;
     //!Pointer to the parent folder of the window
-    Folder *parentFolder;
+    Folder *parentFolder = nullptr;
     //! The window label
     /**
      * \sa setWindowLabel(), windowLabel(), setCaptionPolicy()
@@ -179,6 +190,9 @@ protected:
     QString birthdate;
     //! The window status
     Status w_status;
+    //! the MDI area a window left when it was hidden in tabbed mode (see setVisible)
+    QPointer<QMdiArea> d_hiddenFrom;
+    bool d_leaving = false;
     //! The caption policy
     /**
      * \sa setCaptionPolicy(), captionPolicy()

@@ -42,7 +42,7 @@ class Double2DayOfWeekFilter : public AbstractSimpleFilter
 public:
     virtual QDate dateAt(int row) const
     {
-        if (!d_inputs.value(0))
+        if (!d_inputs.value(0) || d_inputs.value(0)->isInvalid(row))
             return QDate();
         // Don't use Julian days here since support for years < 1 is bad
         // Use 1900-01-01 instead (a Monday)
@@ -53,7 +53,11 @@ public:
         Q_UNUSED(row)
         return QTime(0, 0, 0, 0);
     }
-    virtual QDateTime dateTimeAt(int row) const { return QDateTime(dateAt(row), timeAt(row)); }
+    virtual QDateTime dateTimeAt(int row) const
+    {
+        const QDate date = dateAt(row); // midnight without a date would be shown as a Monday
+        return date.isValid() ? QDateTime(date, timeAt(row)) : QDateTime();
+    }
 
     //! Return the data type of the column
     virtual SciDAVis::ColumnDataType dataType() const { return SciDAVis::TypeQDateTime; }

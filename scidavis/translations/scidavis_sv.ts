@@ -404,7 +404,7 @@ Vill du skriva över den?</translation>
 den första representerar signalen och den andra svarsfunktionen!</translation>
     </message>
     <message>
-        <source>The response dataset '%1' must be less then half the size of the signal dataset '%2'!</source>
+        <source>The response dataset '%1' must be less than half the size of the signal dataset '%2'!</source>
         <translation>Svarsdatamängden '%1' måste vara mindre 'än halva storleken på signaldatamängden '%2'!</translation>
     </message>
     <message>
@@ -7286,7 +7286,7 @@ p, li { white-space: pre-wrap; }
     </message>
     <message>
         <location filename="../../libscidavis/src/Convolution.cpp" line="86" />
-        <source>The response dataset '%1' must be less then half the size of the signal dataset '%2'!</source>
+        <source>The response dataset '%1' must be less than half the size of the signal dataset '%2'!</source>
         <translation>Svarsdatamängden '%1' måste vara mindre 'än halva storleken på signaldatamängden '%2'!</translation>
     </message>
     <message>
@@ -16422,7 +16422,7 @@ Vill du skjuta in celler?</translation>
 den första representerar signalen och den andra svarsfunktionen!</translation>
     </message>
     <message>
-        <source>The response dataset '%1' must be less then half the size of the signal dataset '%2'!</source>
+        <source>The response dataset '%1' must be less than half the size of the signal dataset '%2'!</source>
         <translation>Svarsdatamängden '%1' måste vara mindre 'än halva storleken på signaldatamängden '%2'!</translation>
     </message>
     <message>

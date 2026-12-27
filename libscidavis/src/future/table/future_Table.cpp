@@ -28,9 +28,12 @@
  *   Boston, MA  02110-1301  USA                                           *
  *                                                                         *
  ***************************************************************************/
+#include "SvgIcon.h"
 #include "table/future_Table.h"
 #include "core/Project.h"
 #include "lib/ActionManager.h"
+#include <cmath>
+#include <functional>
 #include <QItemSelectionModel>
 #include <QTime>
 #include <QtGlobal>
@@ -52,9 +55,7 @@
 #include <QtDebug>
 #include <QMimeData>
 #include "ApplicationWindow.h"
-#if QT_VERSION >= QT_VERSION_CHECK(5, 10, 0)
 #include <QRandomGenerator>
-#endif
 
 #include "table/TableModel.h"
 #include "table/TableView.h"
@@ -141,8 +142,10 @@ bool Table::setCurrentColumn(int index)
 Column *Table::column(const QString &name, bool legacy_kludge) const
 {
     // TODO for 0.3.0: remove all name concatenation with _ in favor of Column * pointers
-    int pos = name.indexOf("_", Qt::CaseInsensitive);
-    QString label = name.right(name.length() - pos - 1);
+    // "<table>_<column>"; both names may contain underscores themselves
+    const QString prefix = this->name() + "_";
+    const QString label = name.startsWith(prefix) ? name.mid(prefix.length())
+                                                  : name.mid(name.indexOf('_') + 1);
     for (int i = 0; i < columnCount(); i++) {
         Column *col = d_table_private.column(i);
         if (col->name() == name || (legacy_kludge && col->name() == label))
@@ -405,7 +408,7 @@ void Table::copySelection()
                     // convert using modified locale
                     output_str += noSeparators.toString(col_ptr->valueAt(first_row + r),
                                                         out_fltr->numericFormat(),
-                                                        16); // copy with max. precision
+                                                        QLocale::FloatingPointShortest); // all digits
                     }
                 } else {
                     output_str += text(first_row + r, first_col + c);
@@ -442,16 +445,24 @@ void Table::pasteIntoSelection(const bool isTransposed)
     const QClipboard *clipboard = QApplication::clipboard();
     const QMimeData *mimeData = clipboard->mimeData();
 
-    if (mimeData->hasText()) {
-        QString input_str = clipboard->text().trimmed();
+    if (mimeData && mimeData->hasText()) {
+        QString input_str = clipboard->text();
+        while (input_str.endsWith('\n') || input_str.endsWith('\r'))
+            input_str.chop(1);
+        // between tabs there are cells, an empty one too; without tabs columns of a text are meant
+        const bool tabs = input_str.contains('\t');
         QList<QStringList> cell_texts;
-        QStringList input_rows(input_str.split(QRegExp("\\n|\\r\\n|\\r")));
+        static const QRegularExpression rowSplitRe("\\n|\\r\\n|\\r");
+        static const QRegularExpression colSplitRe("( +|\\s)");
+        QStringList input_rows(input_str.split(rowSplitRe));
         for (int i = 0; i < input_rows.count(); i++) {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
-            auto cells = input_rows.at(i).trimmed().split(QRegExp("( +|\\s)"), Qt::KeepEmptyParts);
-#else
-            auto cells = input_rows.at(i).trimmed().split(QRegExp("( +|\\s)"), QString::KeepEmptyParts);
-#endif
+            QStringList cells;
+            if (tabs) {
+                cells = input_rows.at(i).split('\t');
+                for (QString &cell : cells)
+                    cell = cell.trimmed();
+            } else
+                cells = input_rows.at(i).trimmed().split(colSplitRe, Qt::KeepEmptyParts);
             if (isTransposed) {
                 for (; cells.count() > cell_texts.count();)
                     cell_texts.append(QStringList());
@@ -462,11 +473,13 @@ void Table::pasteIntoSelection(const bool isTransposed)
                 cell_texts.append(cells);
         }
         input_row_count = cell_texts.count();
-        input_col_count = std::max_element(cell_texts.cbegin(), cell_texts.cend(),
-                                           [](const QStringList &a, const QStringList &b) {
-                                               return a.count() > b.count();
-                                           })
-                                  ->count();
+        input_col_count = cell_texts.isEmpty()
+                ? 0
+                : std::max_element(cell_texts.cbegin(), cell_texts.cend(),
+                                   [](const QStringList &a, const QStringList &b) {
+                                       return a.count() < b.count();
+                                   })
+                          ->count();
         if ((first_col == -1 || first_row == -1)
             || (last_row == first_row && last_col == first_col))
         // if the is no selection or only one cell selected, the
@@ -537,7 +550,7 @@ void Table::pasteIntoSelection(const bool isTransposed)
                     auto filter = dynamic_cast<String2DoubleFilter *>(col_ptr->inputFilter());
                     if (nullptr != filter)
                         for (const auto &value : cols_texts.at(c))
-                            if (("-" != value) && (filter->isInvalid(value))) {
+                            if (!value.isEmpty() && ("-" != value) && (filter->isInvalid(value))) {
                                 col_ptr->setColumnMode(SciDAVis::ColumnMode::Text);
                                 break;
                             }
@@ -623,6 +636,29 @@ void Table::recalculateSelectedCells()
 #endif
 }
 
+// The replace...() functions of a column fill empty cells with zeros: cells that were empty before and
+// are not changed by a command must stay empty.
+static QList<int> emptyRows(const Column *col, int first, int last,
+                            const std::function<bool(int)> &isChanged)
+{
+    QList<int> rows;
+    for (int row = first; row <= last; row++)
+        if (!isChanged(row) && col->isInvalid(row))
+            rows << row;
+    return rows;
+}
+
+static void setEmpty(Column *col, const QList<int> &rows)
+{
+    for (int i = 0; i < rows.size();) { // whole intervals: one undo command for each
+        int j = i;
+        while (j + 1 < rows.size() && rows.at(j + 1) == rows.at(j) + 1)
+            j++;
+        col->setInvalid(Interval<int>(rows.at(i), rows.at(j)), true);
+        i = j + 1;
+    }
+}
+
 void Table::fillSelectedCellsWithRowNumbers()
 {
     if (!d_view)
@@ -638,6 +674,9 @@ void Table::fillSelectedCellsWithRowNumbers()
     beginMacro(tr("%1: fill cells with row numbers").arg(name()));
     foreach (Column *col_ptr, d_view->selectedColumns()) {
         int col = columnIndex(col_ptr);
+        const QList<int> empties = emptyRows(col_ptr, first, last, [&](int row) {
+            return d_view->isCellSelected(row, col);
+        });
         switch (col_ptr->columnMode()) {
         case SciDAVis::ColumnMode::Numeric: {
             QVector<qreal> results(last - first + 1);
@@ -660,8 +699,9 @@ void Table::fillSelectedCellsWithRowNumbers()
             break;
         }
         default:
-            break;
+            continue;
         }
+        setEmpty(col_ptr, empties);
     }
     endMacro();
     RESET_CURSOR;
@@ -680,24 +720,18 @@ void Table::fillSelectedCellsWithRandomNumbers()
 
     WAIT_CURSOR;
     beginMacro(tr("%1: fill cells with random values").arg(name()));
-#if QT_VERSION >= QT_VERSION_CHECK(5, 10, 0)
-    QRandomGenerator(QTime::currentTime().msec());
-#else
-    qsrand(QTime::currentTime().msec());
-#endif
     foreach (Column *col_ptr, d_view->selectedColumns()) {
         int col = columnIndex(col_ptr);
+        const QList<int> empties = emptyRows(col_ptr, first, last, [&](int row) {
+            return d_view->isCellSelected(row, col);
+        });
         switch (col_ptr->columnMode()) {
         case SciDAVis::ColumnMode::Numeric: {
             QVector<qreal> results(last - first + 1);
             for (int row = first; row <= last; row++)
                 if (d_view->isCellSelected(row, col))
                     results[row - first] =
-#if QT_VERSION >= QT_VERSION_CHECK(5, 10, 0)
                             QRandomGenerator::global()->generateDouble();
-#else
-                            double(qrand()) / double(RAND_MAX);
-#endif
                 else
                     results[row - first] = col_ptr->valueAt(row);
             col_ptr->replaceValues(first, results);
@@ -708,11 +742,7 @@ void Table::fillSelectedCellsWithRandomNumbers()
             for (int row = first; row <= last; row++)
                 if (d_view->isCellSelected(row, col))
                     results << QString::number(
-#if QT_VERSION >= QT_VERSION_CHECK(5, 10, 0)
                             QRandomGenerator::global()->generateDouble());
-#else
-                            double(qrand()) / double(RAND_MAX));
-#endif
                 else
                     results << col_ptr->textAt(row);
             col_ptr->replaceTexts(first, results);
@@ -727,25 +757,18 @@ void Table::fillSelectedCellsWithRandomNumbers()
             QTime midnight(0, 0, 0, 0);
             for (int row = first; row <= last; row++)
                 if (d_view->isCellSelected(row, col))
-#if QT_VERSION >= QT_VERSION_CHECK(5, 10, 0)
                     results << QDateTime(
                             earliestDate.addDays(QRandomGenerator::global()->generateDouble()
                                                  * ((double)earliestDate.daysTo(latestDate))),
-                            midnight.addMSecs(QRandomGenerator::global()->generate64() * 1000 * 60
-                                              * 60 * 24 / RAND_MAX));
-#else
-                    results << QDateTime(
-                            earliestDate.addDays(((double)qrand())
-                                                 * ((double)earliestDate.daysTo(latestDate))
-                                                 / ((double)RAND_MAX)),
-                            midnight.addMSecs(((qint64)qrand()) * 1000 * 60 * 60 * 24 / RAND_MAX));
-#endif
+                            midnight.addMSecs(
+                                    QRandomGenerator::global()->bounded(1000 * 60 * 60 * 24)));
                 else
                     results << col_ptr->dateTimeAt(row);
             col_ptr->replaceDateTimes(first, results);
             break;
         }
         }
+        setEmpty(col_ptr, empties);
     }
     endMacro();
     RESET_CURSOR;
@@ -890,11 +913,15 @@ void Table::normalizeColumns(QList<Column *> cols)
                 if (col->valueAt(row) > max)
                     max = col->valueAt(row);
             }
+            if (max == 0.0) // no positive numbers: nothing to divide by
+                continue;
+            const QList<int> empties =
+                    emptyRows(col, 0, col->rowCount() - 1, [](int) { return false; });
             QVector<qreal> results(col->rowCount());
-            if (max != 0.0) // avoid division by zero
-                for (int row = 0; row < col->rowCount(); row++)
-                    results[row] = col->valueAt(row) / max;
+            for (int row = 0; row < col->rowCount(); row++)
+                results[row] = col->valueAt(row) / max;
             col->replaceValues(0, results);
+            setEmpty(col, empties);
         }
     }
     endMacro();
@@ -927,13 +954,16 @@ void Table::normalizeSelection()
         foreach (Column *col_ptr, d_view->selectedColumns()) {
             int col = columnIndex(col_ptr);
             if (col_ptr->dataType() == SciDAVis::TypeDouble) {
-                QVector<qreal> results(rowCount());
+                const QList<int> empties = emptyRows(col_ptr, 0, col_ptr->rowCount() - 1,
+                                                     [](int) { return false; });
+                QVector<qreal> results(col_ptr->rowCount());
                 for (int row = 0; row < col_ptr->rowCount(); row++)
                     if (d_view->isCellSelected(row, col))
                         results[row] = col_ptr->valueAt(row) / max;
                     else
                         results[row] = col_ptr->valueAt(row);
                 col_ptr->replaceValues(0, results);
+                setEmpty(col_ptr, empties);
             }
         }
     }
@@ -969,27 +999,14 @@ void Table::insertEmptyRows()
 {
     if (!d_view)
         return;
-    int first = d_view->firstSelectedRow();
-    int last = d_view->lastSelectedRow();
-    int count, current = first;
-
-    if (first < 0)
+    const QList<Interval<int>> rows = d_view->selectedRows().intervals();
+    if (rows.isEmpty())
         return;
 
     WAIT_CURSOR;
     beginMacro(QObject::tr("%1: insert empty rows(s)").arg(name()));
-    while (current <= last) {
-        current = first + 1;
-        while (current <= last && d_view->isRowSelected(current))
-            current++;
-        count = current - first;
-        insertRows(first, count);
-        current += count;
-        last += count;
-        while (current <= last && !d_view->isRowSelected(current))
-            current++;
-        first = current;
-    }
+    for (int k = rows.size() - 1; k >= 0; k--) // from the end: the numbers of the others do not change
+        insertRows(rows.at(k).start(), rows.at(k).size());
     endMacro();
     RESET_CURSOR;
 }
@@ -1001,8 +1018,9 @@ void Table::removeSelectedRows()
 
     WAIT_CURSOR;
     beginMacro(QObject::tr("%1: remove selected rows(s)").arg(name()));
-    foreach (Interval<int> i, d_view->selectedRows().intervals())
-        removeRows(i.start(), i.size());
+    const QList<Interval<int>> rows = d_view->selectedRows().intervals();
+    for (int k = rows.size() - 1; k >= 0; k--) // from the end: the numbers of the others do not change
+        removeRows(rows.at(k).start(), rows.at(k).size());
     endMacro();
     RESET_CURSOR;
 }
@@ -1021,11 +1039,22 @@ void Table::clearSelectedCells()
     beginMacro(QObject::tr("%1: clear selected cell(s)").arg(name()));
     QList<Column *> list = d_view->selectedColumns();
     foreach (Column *col_ptr, list) {
+        // the selected cells of this column: the selection need not be a rectangle
+        const int col = columnIndex(col_ptr);
+        IntervalAttribute<bool> selected;
+        for (Interval<int> rows : d_view->selectedRows().intervals())
+            for (int row = rows.start(); row <= rows.end(); row++)
+                if (d_view->isCellSelected(row, col)) {
+                    const int from = row;
+                    while (row < rows.end() && d_view->isCellSelected(row + 1, col))
+                        row++;
+                    selected.setValue(Interval<int>(from, row), true);
+                }
         if (d_view->formulaModeActive())
-            foreach (Interval<int> i, d_view->selectedRows().intervals())
+            foreach (Interval<int> i, selected.intervals())
                 col_ptr->setFormula(i, "");
         else
-            foreach (Interval<int> i, d_view->selectedRows().intervals())
+            foreach (Interval<int> i, selected.intervals())
                 if (i.end() == col_ptr->rowCount() - 1)
                     col_ptr->removeRows(i.start(), i.size());
                 else {
@@ -1067,9 +1096,13 @@ void Table::addRows()
 
 bool Table::fillProjectMenu(QMenu *menu)
 {
+    // the submenus of the last time: clear() of the menu leaves them
+    for (QMenu *old : menu->findChildren<QMenu *>("filled", Qt::FindDirectChildrenOnly))
+        old->deleteLater();
     menu->setTitle(tr("&Table"));
 
-    QMenu *submenu = new QMenu(tr("S&et Column(s) As"));
+    QMenu *submenu = new QMenu(tr("S&et Column(s) As"), menu);
+    submenu->setObjectName("filled");
     submenu->addAction(action_set_as_x);
     submenu->addAction(action_set_as_y);
     submenu->addAction(action_set_as_z);
@@ -1081,7 +1114,8 @@ bool Table::fillProjectMenu(QMenu *menu)
     menu->addMenu(submenu);
     menu->addSeparator();
 
-    submenu = new QMenu(tr("Fi&ll Selection with"));
+    submenu = new QMenu(tr("Fi&ll Selection with"), menu);
+    submenu->setObjectName("filled");
     submenu->addAction(action_fill_row_numbers);
     submenu->addAction(action_fill_random);
     menu->addMenu(submenu);
@@ -1150,73 +1184,63 @@ void Table::createActions()
     QIcon *icon_temp;
 
     // selection related actions
-    action_cut_selection = new QAction(QIcon(QPixmap(":/cut.xpm")), tr("Cu&t"), this);
+    action_cut_selection = new QAction(themeIcon("cut", ":/cut.xpm"), tr("Cu&t"), this);
     actionManager()->addAction(action_cut_selection, "cut_selection");
 
-    action_copy_selection = new QAction(QIcon(QPixmap(":/copy.xpm")), tr("&Copy"), this);
+    action_copy_selection = new QAction(themeIcon("copy", ":/copy.xpm"), tr("&Copy"), this);
     actionManager()->addAction(action_copy_selection, "copy_selection");
 
-    action_paste_into_selection = new QAction(QIcon(QPixmap(":/paste.xpm")), tr("Past&e"), this);
+    action_paste_into_selection = new QAction(themeIcon("paste", ":/paste.xpm"), tr("Past&e"), this);
     actionManager()->addAction(action_paste_into_selection, "paste_into_selection");
 
 	action_paste_into_selection_transposed =
-            new QAction(QIcon(QPixmap(":/paste.xpm")), tr("Paste transposed"), this);
+            new QAction(themeIcon("paste", ":/paste.xpm"), tr("Paste transposed"), this);
     actionManager()->addAction(action_paste_into_selection_transposed, "paste_into_selection_transposed");
 #ifndef LEGACY_CODE_0_2_x
     action_mask_selection =
-            new QAction(QIcon(QPixmap(":/mask.xpm")), tr("&Mask", "mask selection"), this);
+            new QAction(themeIcon("mask", ":/mask.xpm"), tr("&Mask", "mask selection"), this);
     actionManager()->addAction(action_mask_selection, "mask_selection");
 
     action_unmask_selection =
-            new QAction(QIcon(QPixmap(":/unmask.xpm")), tr("&Unmask", "unmask selection"), this);
+            new QAction(themeIcon("unmask", ":/unmask.xpm"), tr("&Unmask", "unmask selection"), this);
     actionManager()->addAction(action_unmask_selection, "unmask_selection");
 #endif
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/fx.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/fx.png"));
+    icon_temp = new QIcon(themeIcon("fx", ":/32x32/fx.png"));
     action_set_formula = new QAction(*icon_temp, tr("Assign &Formula"), this);
     action_set_formula->setShortcut(tr("Alt+Q"));
     actionManager()->addAction(action_set_formula, "set_formula");
     delete icon_temp;
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/clear.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/clear.png"));
+    icon_temp = new QIcon(themeIcon("clear", ":/32x32/clear.png"));
     action_clear_selection = new QAction(*icon_temp, tr("Clea&r", "clear selection"), this);
     actionManager()->addAction(action_clear_selection, "clear_selection");
     delete icon_temp;
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/recalculate.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/recalculate.png"));
+    icon_temp = new QIcon(themeIcon("recalculate", ":/32x32/recalculate.png"));
     action_recalculate = new QAction(*icon_temp, tr("Recalculate"), this);
     action_recalculate->setShortcut(tr("Ctrl+Return"));
     actionManager()->addAction(action_recalculate, "recalculate");
     delete icon_temp;
 
     action_fill_row_numbers =
-            new QAction(QIcon(QPixmap(":/rowNumbers.xpm")), tr("Row Numbers"), this);
+            new QAction(themeIcon("rowNumbers", ":/rowNumbers.xpm"), tr("Row Numbers"), this);
     actionManager()->addAction(action_fill_row_numbers, "fill_row_numbers");
 
     action_fill_random =
-            new QAction(QIcon(QPixmap(":/randomNumbers.xpm")), tr("Random Values"), this);
+            new QAction(themeIcon("randomNumbers", ":/randomNumbers.xpm"), tr("Random Values"), this);
     actionManager()->addAction(action_fill_random, "fill_random");
 
     // table related actions
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/table_header.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/table_header.png"));
-    action_toggle_comments = new QAction(*icon_temp, QString("Show/Hide comments"),
+    icon_temp = new QIcon(themeIcon("table_header", ":/32x32/table_header.png"));
+    action_toggle_comments = new QAction(*icon_temp, tr("Show/Hide comments"),
                                          this); // show/hide column comments
     actionManager()->addAction(action_toggle_comments, "toggle_comments");
     delete icon_temp;
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/table_options.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/table_options.png"));
+    icon_temp = new QIcon(themeIcon("table_options", ":/32x32/table_options.png"));
     action_toggle_tabbar =
-            new QAction(*icon_temp, QString("Show/Hide Controls"), this); // show/hide control tabs
+            new QAction(*icon_temp, tr("Show/Hide Controls"), this); // show/hide control tabs
     action_toggle_tabbar->setShortcut(tr("F12"));
     actionManager()->addAction(action_toggle_tabbar, "toggle_tabbar");
     delete icon_temp;
@@ -1225,85 +1249,65 @@ void Table::createActions()
     action_formula_mode->setCheckable(true);
     actionManager()->addAction(action_formula_mode, "formula_mode");
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/select_all.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/select_all.png"));
+    icon_temp = new QIcon(themeIcon("select_all", ":/32x32/select_all.png"));
     action_select_all = new QAction(*icon_temp, tr("Select All"), this);
     actionManager()->addAction(action_select_all, "select_all");
     delete icon_temp;
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/add_column.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/add_column.png"));
+    icon_temp = new QIcon(themeIcon("add_column", ":/32x32/add_column.png"));
     action_add_column = new QAction(*icon_temp, tr("&Add Column"), this);
     action_add_column->setToolTip(tr("append a new column to the table"));
     actionManager()->addAction(action_add_column, "add_column");
     delete icon_temp;
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/clear_table.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/clear_table.png"));
+    icon_temp = new QIcon(themeIcon("clear_table", ":/32x32/clear_table.png"));
     action_clear_table = new QAction(*icon_temp, tr("Clear Table"), this);
     actionManager()->addAction(action_clear_table, "clear_table");
     delete icon_temp;
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/TeX.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/TeX.png"));
+    icon_temp = new QIcon(themeIcon("TeX", ":/32x32/TeX.png"));
     action_export_to_TeX = new QAction(*icon_temp, tr("Export to TeX..."), this);
     actionManager()->addAction(action_export_to_TeX, "export_to_TeX");
     delete icon_temp;
 
 #ifndef LEGACY_CODE_0_2_x
-    action_clear_masks = new QAction(QIcon(QPixmap(":/unmask.xpm")), tr("Clear Masks"), this);
+    action_clear_masks = new QAction(themeIcon("unmask", ":/unmask.xpm"), tr("Clear Masks"), this);
     actionManager()->addAction(action_clear_masks, "clear_masks");
 #endif
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/sort.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/sort.png"));
+    icon_temp = new QIcon(themeIcon("sort", ":/32x32/sort.png"));
     action_sort_table = new QAction(*icon_temp, tr("&Sort Table"), this);
     actionManager()->addAction(action_sort_table, "sort_table");
     delete icon_temp;
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/go_to_cell.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/go_to_cell.png"));
+    icon_temp = new QIcon(themeIcon("go_to_cell", ":/32x32/go_to_cell.png"));
     action_go_to_cell = new QAction(*icon_temp, tr("&Go to Cell"), this);
     action_go_to_cell->setShortcut(tr("Ctrl+Alt+G"));
     actionManager()->addAction(action_go_to_cell, "go_to_cell");
     delete icon_temp;
 
     action_dimensions_dialog =
-            new QAction(QIcon(QPixmap(":/resize.xpm")), tr("&Dimensions", "table size"), this);
+            new QAction(themeIcon("resize", ":/resize.xpm"), tr("&Dimensions", "table size"), this);
     action_dimensions_dialog->setToolTip(tr("change the table size"));
     actionManager()->addAction(action_dimensions_dialog, "dimensions_dialog");
 
     // column related actions
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/insert_column.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/insert_column.png"));
+    icon_temp = new QIcon(themeIcon("insert_column", ":/32x32/insert_column.png"));
     action_insert_columns = new QAction(*icon_temp, tr("&Insert Empty Columns"), this);
     actionManager()->addAction(action_insert_columns, "insert_columns");
     delete icon_temp;
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/remove_column.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/remove_column.png"));
+    icon_temp = new QIcon(themeIcon("remove_column", ":/32x32/remove_column.png"));
     action_remove_columns = new QAction(*icon_temp, tr("Remo&ve Columns"), this);
     actionManager()->addAction(action_remove_columns, "remove_columns");
     delete icon_temp;
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/clear_column.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/clear_column.png"));
+    icon_temp = new QIcon(themeIcon("clear_column", ":/32x32/clear_column.png"));
     action_clear_columns = new QAction(*icon_temp, tr("Clea&r Columns"), this);
     actionManager()->addAction(action_clear_columns, "clear_columns");
     delete icon_temp;
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/add_columns.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/add_columns.png"));
+    icon_temp = new QIcon(themeIcon("add_columns", ":/32x32/add_columns.png"));
     action_add_columns = new QAction(*icon_temp, tr("&Add Columns"), this);
     actionManager()->addAction(action_add_columns, "add_columns");
     delete icon_temp;
@@ -1317,16 +1321,12 @@ void Table::createActions()
     action_set_as_z = new QAction(QIcon(QPixmap()), tr("Z", "plot designation"), this);
     actionManager()->addAction(action_set_as_z, "set_as_z");
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/x_error.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/x_error.png"));
+    icon_temp = new QIcon(themeIcon("x_error", ":/32x32/x_error.png"));
     action_set_as_xerr = new QAction(*icon_temp, tr("X Error", "plot designation"), this);
     actionManager()->addAction(action_set_as_xerr, "set_as_xerr");
     delete icon_temp;
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/y_error.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/y_error.png"));
+    icon_temp = new QIcon(themeIcon("y_error", ":/32x32/y_error.png"));
     action_set_as_yerr = new QAction(*icon_temp, tr("Y Error", "plot designation"), this);
     actionManager()->addAction(action_set_as_yerr, "set_as_yerr");
     delete icon_temp;
@@ -1334,78 +1334,60 @@ void Table::createActions()
     action_set_as_none = new QAction(QIcon(QPixmap()), tr("None", "plot designation"), this);
     actionManager()->addAction(action_set_as_none, "set_as_none");
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/normalize.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/normalize.png"));
+    icon_temp = new QIcon(themeIcon("normalize", ":/32x32/normalize.png"));
     action_normalize_columns = new QAction(*icon_temp, tr("&Normalize Columns"), this);
     actionManager()->addAction(action_normalize_columns, "normalize_columns");
     delete icon_temp;
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/normalize.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/normalize.png"));
+    icon_temp = new QIcon(themeIcon("normalize", ":/32x32/normalize.png"));
     action_normalize_selection = new QAction(*icon_temp, tr("&Normalize Selection"), this);
     actionManager()->addAction(action_normalize_selection, "normalize_selection");
     delete icon_temp;
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/sort.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/sort.png"));
+    icon_temp = new QIcon(themeIcon("sort", ":/32x32/sort.png"));
     action_sort_columns = new QAction(*icon_temp, tr("&Sort Columns"), this);
     actionManager()->addAction(action_sort_columns, "sort_columns");
     delete icon_temp;
 
     action_statistics_columns =
-            new QAction(QIcon(QPixmap(":/col_stat.xpm")), tr("Column Statisti&cs"), this);
+            new QAction(themeIcon("col_stat", ":/col_stat.xpm"), tr("Column Statisti&cs"), this);
     action_statistics_columns->setToolTip(tr("statistics on columns"));
     actionManager()->addAction(action_statistics_columns, "statistics_columns");
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/column_format_type.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/column_format_type.png"));
+    icon_temp = new QIcon(themeIcon("column_format_type", ":/32x32/column_format_type.png"));
     action_type_format = new QAction(*icon_temp, tr("Change &Type && Format"), this);
     action_type_format->setShortcut(tr("Ctrl+Alt+O"));
     actionManager()->addAction(action_type_format, "type_format");
     delete icon_temp;
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/column_description.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/column_description.png"));
+    icon_temp = new QIcon(themeIcon("column_description", ":/32x32/column_description.png"));
     action_edit_description = new QAction(*icon_temp, tr("Edit Column &Description"), this);
     actionManager()->addAction(action_edit_description, "edit_description");
     delete icon_temp;
 
     // row related actions
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/insert_row.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/insert_row.png"));
+    icon_temp = new QIcon(themeIcon("insert_row", ":/32x32/insert_row.png"));
     action_insert_rows = new QAction(*icon_temp, tr("&Insert Empty Rows"), this);
     actionManager()->addAction(action_insert_rows, "insert_rows");
     delete icon_temp;
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/remove_row.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/remove_row.png"));
+    icon_temp = new QIcon(themeIcon("remove_row", ":/32x32/remove_row.png"));
     action_remove_rows = new QAction(*icon_temp, tr("Remo&ve Rows"), this);
     actionManager()->addAction(action_remove_rows, "remove_rows");
     delete icon_temp;
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/clear_row.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/clear_row.png"));
+    icon_temp = new QIcon(themeIcon("clear_row", ":/32x32/clear_row.png"));
     action_clear_rows = new QAction(*icon_temp, tr("Clea&r Rows"), this);
     actionManager()->addAction(action_clear_rows, "clear_rows");
     delete icon_temp;
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/add_rows.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/add_rows.png"));
+    icon_temp = new QIcon(themeIcon("add_rows", ":/32x32/add_rows.png"));
     action_add_rows = new QAction(*icon_temp, tr("&Add Rows"), this);
     actionManager()->addAction(action_add_rows, "add_rows");
     delete icon_temp;
 
     action_statistics_rows =
-            new QAction(QIcon(QPixmap(":/stat_rows.xpm")), tr("Row Statisti&cs"), this);
+            new QAction(themeIcon("stat_rows", ":/stat_rows.xpm"), tr("Row Statisti&cs"), this);
     action_statistics_rows->setToolTip(tr("statistics on rows"));
     actionManager()->addAction(action_statistics_rows, "statistics_rows");
 }
@@ -1631,7 +1613,9 @@ void Table::showTeXTableExportDialog()
     TeXTableExportDialog export_Dialog;
 
     export_Dialog.setFileMode(QFileDialog::AnyFile);
+    export_Dialog.setAcceptMode(QFileDialog::AcceptSave); // asks before a file is replaced
     export_Dialog.setNameFilter("*.tex");
+    export_Dialog.setDefaultSuffix("tex");
 
     // Set the default file name by the name of the table
     export_Dialog.selectFile(name());
@@ -1642,15 +1626,44 @@ void Table::showTeXTableExportDialog()
         // Get file name
         QString fileName = export_Dialog.selectedFiles().first();
 
-        // Add  file extention
-        fileName += export_Dialog.selectedNameFilter().remove(0, 1);
-
         // Get TeX table settings
         TeXTableSettings tex_settings = export_Dialog.tex_TableSettings();
 
         // Export to TeX table
         export_to_TeX(fileName, tex_settings);
     }
+}
+
+// A cell for TeX: the signs that mean something in TeX get a backslash, unless there is one already;
+// formulas between dollars are left as they are.
+static QString texText(const QString &text)
+{
+    int dollars = 0;
+    for (int i = 0; i < text.size(); i++)
+        if (text[i] == '$' && (i == 0 || text[i - 1] != '\\'))
+            dollars++;
+    const bool formulas = dollars % 2 == 0; // a single dollar is money
+    bool inFormula = false;
+    QString result;
+    for (int i = 0; i < text.size(); i++) {
+        const QChar c = text[i];
+        const bool escaped = i > 0 && text[i - 1] == '\\';
+        if (c == '$' && !escaped) {
+            if (formulas)
+                inFormula = !inFormula;
+            else
+                result += '\\';
+        } else if (!inFormula && !escaped) {
+            if (c == '^') {
+                result += "\\textasciicircum{}";
+                continue;
+            }
+            if (QString("&%#_").contains(c))
+                result += '\\';
+        }
+        result += c;
+    }
+    return result.replace('\n', ' ');
 }
 
 bool Table::export_to_TeX(QString fileName, TeXTableSettings &tex_settings)
@@ -1707,7 +1720,7 @@ bool Table::export_to_TeX(QString fileName, TeXTableSettings &tex_settings)
 
     // Check whether the TeX table should have caption
     if (tex_settings.with_caption())
-        out << "\\begin{table} \n \\caption{" << name() << "}\n";
+        out << "\\begin{table} \n \\caption{" << texText(name()) << "}\n";
 
     // begin tabular with all parameters
     out << QString("\\begin{tabular}{|*{") + QString().setNum(columns_list.count()) + ("}{")
@@ -1719,7 +1732,7 @@ bool Table::export_to_TeX(QString fileName, TeXTableSettings &tex_settings)
         // Get the columns labes
         QStringList columns_labels;
         foreach (Column *col, columns_list)
-            columns_labels << col->name();
+            columns_labels << texText(col->name());
         out << columns_labels.join(" & ") << "\\\\ \\hline \n";
     }
 
@@ -1728,7 +1741,9 @@ bool Table::export_to_TeX(QString fileName, TeXTableSettings &tex_settings)
     for (int row_index = first_row_index; row_index < last_row_index + 1; row_index++) {
         str_row.clear();
         foreach (Column *col, columns_list)
-            str_row << col->asStringColumn()->textAt(row_index);
+            str_row << (col->isInvalid(row_index)
+                                ? QString()
+                                : texText(col->asStringColumn()->textAt(row_index)));
         out << str_row.join(" & ") << " \\\\ \\hline \n ";
     }
 
@@ -1748,7 +1763,7 @@ QMenu *Table::createSelectionMenu(QMenu *append_to)
     if (!menu)
         menu = new QMenu();
 
-    QMenu *submenu = new QMenu(tr("Fi&ll Selection with"));
+    QMenu *submenu = new QMenu(tr("Fi&ll Selection with"), menu);
     submenu->addAction(action_fill_row_numbers);
     submenu->addAction(action_fill_random);
     menu->addMenu(submenu);
@@ -1780,7 +1795,7 @@ QMenu *Table::createColumnMenu(QMenu *append_to)
     if (!menu)
         menu = new QMenu();
 
-    QMenu *submenu = new QMenu(tr("S&et Column(s) As"));
+    QMenu *submenu = new QMenu(tr("S&et Column(s) As"), menu);
     submenu->addAction(action_set_as_x);
     submenu->addAction(action_set_as_y);
     submenu->addAction(action_set_as_z);
@@ -1792,7 +1807,7 @@ QMenu *Table::createColumnMenu(QMenu *append_to)
     menu->addMenu(submenu);
     menu->addSeparator();
 
-    submenu = new QMenu(tr("Fi&ll Selection with"));
+    submenu = new QMenu(tr("Fi&ll Selection with"), menu);
     submenu->addAction(action_fill_row_numbers);
     submenu->addAction(action_fill_random);
     menu->addMenu(submenu);
@@ -1856,7 +1871,7 @@ QMenu *Table::createRowMenu(QMenu *append_to)
     menu->addAction(action_clear_rows);
     menu->addAction(action_add_rows);
     menu->addSeparator();
-    QMenu *submenu = new QMenu(tr("Fi&ll Selection with"));
+    QMenu *submenu = new QMenu(tr("Fi&ll Selection with"), menu);
     submenu->addAction(action_fill_row_numbers);
     submenu->addAction(action_fill_random);
     menu->addMenu(submenu);
@@ -2011,207 +2026,160 @@ void Table::sortColumns(Column *leading, QList<Column *> cols, bool ascending)
     if (cols.isEmpty())
         return;
 
-    // the normal QPair comparison does not work properly with descending sorting
-    // thefore we use our own compare functions
-    class CompareFunctions
-    {
-    public:
-        static bool doubleLess(const QPair<double, int> &a, const QPair<double, int> &b)
-        {
-            return a.first < b.first;
+    WAIT_CURSOR;
+    beginMacro(tr("%1: sort column(s)").arg(name()));
+
+    auto reorderColumn = [](Column *col, const QVector<int> &order) {
+        const int rows = order.size();
+        if (rows <= 0)
+            return;
+        const int srcRows = col->rowCount();
+
+        // Collect invalid and masked intervals in the new order (single O(N) pass)
+        IntervalAttribute<bool> newInvalid;
+        IntervalAttribute<bool> newMasked;
+        int invStart = -1, maskStart = -1;
+        auto flushRun = [](IntervalAttribute<bool> &attr, int &start, int end) {
+            if (start >= 0) {
+                attr.setValue(Interval<int>(start, end), true);
+                start = -1;
+            }
+        };
+
+        switch (col->dataType()) {
+        case SciDAVis::TypeDouble: {
+            QVector<double> out(rows, 0.0);
+            for (int dst = 0; dst < rows; ++dst) {
+                const int src = order[dst];
+                const bool inv = (src >= srcRows) || col->isInvalid(src);
+                if (!inv)
+                    out[dst] = col->valueAt(src);
+                if (inv) {
+                    if (invStart < 0)
+                        invStart = dst;
+                } else
+                    flushRun(newInvalid, invStart, dst - 1);
+                const bool masked = (src < srcRows) && col->isMasked(src);
+                if (masked) {
+                    if (maskStart < 0)
+                        maskStart = dst;
+                } else
+                    flushRun(newMasked, maskStart, dst - 1);
+            }
+            flushRun(newInvalid, invStart, rows - 1);
+            flushRun(newMasked, maskStart, rows - 1);
+            col->replaceValues(0, out);
+            break;
         }
-        static bool doubleGreater(const QPair<double, int> &a, const QPair<double, int> &b)
-        {
-            return a.first > b.first;
+        case SciDAVis::TypeQString: {
+            QStringList out;
+            out.reserve(rows);
+            for (int dst = 0; dst < rows; ++dst) {
+                const int src = order[dst];
+                const bool inv = (src >= srcRows) || col->isInvalid(src);
+                out.append(inv ? QString() : col->textAt(src));
+                if (inv) {
+                    if (invStart < 0)
+                        invStart = dst;
+                } else
+                    flushRun(newInvalid, invStart, dst - 1);
+                const bool masked = (src < srcRows) && col->isMasked(src);
+                if (masked) {
+                    if (maskStart < 0)
+                        maskStart = dst;
+                } else
+                    flushRun(newMasked, maskStart, dst - 1);
+            }
+            flushRun(newInvalid, invStart, rows - 1);
+            flushRun(newMasked, maskStart, rows - 1);
+            col->replaceTexts(0, out);
+            break;
         }
-        static bool QStringLess(const QPair<QString, int> &a, const QPair<QString, int> &b)
-        {
-            return a < b;
+        case SciDAVis::TypeQDateTime: {
+            QList<QDateTime> out;
+            out.reserve(rows);
+            for (int dst = 0; dst < rows; ++dst) {
+                const int src = order[dst];
+                const bool inv = (src >= srcRows) || col->isInvalid(src);
+                out.append(inv ? QDateTime() : col->dateTimeAt(src));
+                if (inv) {
+                    if (invStart < 0)
+                        invStart = dst;
+                } else
+                    flushRun(newInvalid, invStart, dst - 1);
+                const bool masked = (src < srcRows) && col->isMasked(src);
+                if (masked) {
+                    if (maskStart < 0)
+                        maskStart = dst;
+                } else
+                    flushRun(newMasked, maskStart, dst - 1);
+            }
+            flushRun(newInvalid, invStart, rows - 1);
+            flushRun(newMasked, maskStart, rows - 1);
+            col->replaceDateTimes(0, out);
+            break;
         }
-        static bool QStringGreater(const QPair<QString, int> &a, const QPair<QString, int> &b)
-        {
-            return a > b;
         }
-        static bool QDateTimeLess(const QPair<QDateTime, int> &a, const QPair<QDateTime, int> &b)
-        {
-            return a < b;
+
+        if (!col->invalidIntervals().isEmpty() || !newInvalid.intervals().isEmpty()) {
+            col->clearValidity();
+            for (const Interval<int> &iv : newInvalid.intervals())
+                col->setInvalid(iv, true);
         }
-        static bool QDateTimeGreater(const QPair<QDateTime, int> &a, const QPair<QDateTime, int> &b)
-        {
-            return a > b;
+        if (!col->maskedIntervals().isEmpty() || !newMasked.intervals().isEmpty()) {
+            col->clearMasks();
+            for (const Interval<int> &iv : newMasked.intervals())
+                col->setMasked(iv, true);
         }
     };
 
-    WAIT_CURSOR;
-    beginMacro(tr("%1: sort column(s)").arg(name()));
+    auto buildOrder = [ascending](Column *keyCol) -> QVector<int> {
+        const int rows = keyCol->rowCount();
+        const auto type = keyCol->dataType();
+        // empty cells have no place among the others: they go to the end, up or down
+        QVector<int> order, empties;
+        order.reserve(rows);
+        for (int j = 0; j < rows; j++) {
+            const bool empty = keyCol->isInvalid(j)
+                    || (type == SciDAVis::TypeDouble && std::isnan(keyCol->valueAt(j)))
+                    || (type == SciDAVis::TypeQString && keyCol->textAt(j).isEmpty());
+            (empty ? empties : order) << j;
+        }
+        auto sortBy = [&](const auto &keys) {
+            std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+                return ascending ? keys[a] < keys[b] : keys[b] < keys[a];
+            });
+        };
+        if (type == SciDAVis::TypeDouble) {
+            QVector<double> keys(rows);
+            for (int j = 0; j < rows; j++)
+                keys[j] = keyCol->valueAt(j);
+            sortBy(keys);
+        } else if (type == SciDAVis::TypeQString) {
+            QVector<QString> keys(rows);
+            for (int j = 0; j < rows; j++)
+                keys[j] = keyCol->textAt(j);
+            sortBy(keys);
+        } else if (type == SciDAVis::TypeQDateTime) {
+            QVector<QDateTime> keys(rows);
+            for (int j = 0; j < rows; j++)
+                keys[j] = keyCol->dateTimeAt(j);
+            sortBy(keys);
+        }
+        return order + empties;
+    };
 
     if (leading == 0) // sort separately
     {
         for (int i = 0; i < cols.size(); i++) {
             Column *col = cols.at(i);
-
-            if (col->dataType() == SciDAVis::TypeDouble) {
-                int rows = col->rowCount();
-                QList<QPair<double, int>> map;
-
-                for (int j = 0; j < rows; j++)
-                    map.append(QPair<double, int>(col->valueAt(j), j));
-
-                if (ascending)
-                    std::stable_sort(map.begin(), map.end(), CompareFunctions::doubleLess);
-                else
-                    std::stable_sort(map.begin(), map.end(), CompareFunctions::doubleGreater);
-
-                QListIterator<QPair<double, int>> it(map);
-                Column *temp_col = new Column("temp", col->columnMode());
-
-                int k = 0;
-                // put the values in the right order into temp_col
-                while (it.hasNext()) {
-                    temp_col->copy(col, it.peekNext().second, k, 1);
-                    temp_col->setMasked(col->isMasked(it.next().second));
-                    k++;
-                }
-                // copy the sorted column
-                col->copy(temp_col, 0, 0, rows);
-                delete temp_col;
-            } else if (col->dataType() == SciDAVis::TypeQString) {
-                int rows = col->rowCount();
-                QList<QPair<QString, int>> map;
-
-                for (int j = 0; j < rows; j++)
-                    map.append(QPair<QString, int>(col->textAt(j), j));
-
-                if (ascending)
-                    std::stable_sort(map.begin(), map.end(), CompareFunctions::QStringLess);
-                else
-                    std::stable_sort(map.begin(), map.end(), CompareFunctions::QStringGreater);
-
-                QListIterator<QPair<QString, int>> it(map);
-                Column *temp_col = new Column("temp", col->columnMode());
-
-                int k = 0;
-                // put the values in the right order into temp_col
-                while (it.hasNext()) {
-                    temp_col->copy(col, it.peekNext().second, k, 1);
-                    temp_col->setMasked(col->isMasked(it.next().second));
-                    k++;
-                }
-                // copy the sorted column
-                col->copy(temp_col, 0, 0, rows);
-                delete temp_col;
-            } else if (col->dataType() == SciDAVis::TypeQDateTime) {
-                int rows = col->rowCount();
-                QList<QPair<QDateTime, int>> map;
-
-                for (int j = 0; j < rows; j++)
-                    map.append(QPair<QDateTime, int>(col->dateTimeAt(j), j));
-
-                if (ascending)
-                    std::stable_sort(map.begin(), map.end(), CompareFunctions::QDateTimeLess);
-                else
-                    std::stable_sort(map.begin(), map.end(), CompareFunctions::QDateTimeGreater);
-
-                QListIterator<QPair<QDateTime, int>> it(map);
-                Column *temp_col = new Column("temp", col->columnMode());
-
-                int k = 0;
-                // put the values in the right order into temp_col
-                while (it.hasNext()) {
-                    temp_col->copy(col, it.peekNext().second, k, 1);
-                    temp_col->setMasked(col->isMasked(it.next().second));
-                    k++;
-                }
-                // copy the sorted column
-                col->copy(temp_col, 0, 0, rows);
-                delete temp_col;
-            }
+            reorderColumn(col, buildOrder(col));
         }
-
     } else // sort with leading column
     {
-        if (leading->dataType() == SciDAVis::TypeDouble) {
-            QList<QPair<double, int>> map;
-            int rows = leading->rowCount();
-
-            for (int i = 0; i < rows; i++)
-                map.append(QPair<double, int>(leading->valueAt(i), i));
-
-            if (ascending)
-                std::stable_sort(map.begin(), map.end(), CompareFunctions::doubleLess);
-            else
-                std::stable_sort(map.begin(), map.end(), CompareFunctions::doubleGreater);
-            QListIterator<QPair<double, int>> it(map);
-
-            for (int i = 0; i < cols.size(); i++) {
-                Column *temp_col = new Column("temp", cols.at(i)->columnMode());
-                it.toFront();
-                int j = 0;
-                // put the values in the right order into temp_col
-                while (it.hasNext()) {
-                    temp_col->copy(cols.at(i), it.peekNext().second, j, 1);
-                    temp_col->setMasked(cols.at(i)->isMasked(it.next().second));
-                    j++;
-                }
-                // copy the sorted column
-                cols.at(i)->copy(temp_col, 0, 0, rows);
-                delete temp_col;
-            }
-        } else if (leading->dataType() == SciDAVis::TypeQString) {
-            QList<QPair<QString, int>> map;
-            int rows = leading->rowCount();
-
-            for (int i = 0; i < rows; i++)
-                map.append(QPair<QString, int>(leading->textAt(i), i));
-
-            if (ascending)
-                std::stable_sort(map.begin(), map.end(), CompareFunctions::QStringLess);
-            else
-                std::stable_sort(map.begin(), map.end(), CompareFunctions::QStringGreater);
-            QListIterator<QPair<QString, int>> it(map);
-
-            for (int i = 0; i < cols.size(); i++) {
-                Column *temp_col = new Column("temp", cols.at(i)->columnMode());
-                it.toFront();
-                int j = 0;
-                // put the values in the right order into temp_col
-                while (it.hasNext()) {
-                    temp_col->copy(cols.at(i), it.peekNext().second, j, 1);
-                    temp_col->setMasked(cols.at(i)->isMasked(it.next().second));
-                    j++;
-                }
-                // copy the sorted column
-                cols.at(i)->copy(temp_col, 0, 0, rows);
-                delete temp_col;
-            }
-        } else if (leading->dataType() == SciDAVis::TypeQDateTime) {
-            QList<QPair<QDateTime, int>> map;
-            int rows = leading->rowCount();
-
-            for (int i = 0; i < rows; i++)
-                map.append(QPair<QDateTime, int>(leading->dateTimeAt(i), i));
-
-            if (ascending)
-                std::stable_sort(map.begin(), map.end(), CompareFunctions::QDateTimeLess);
-            else
-                std::stable_sort(map.begin(), map.end(), CompareFunctions::QDateTimeGreater);
-            QListIterator<QPair<QDateTime, int>> it(map);
-
-            for (int i = 0; i < cols.size(); i++) {
-                Column *temp_col = new Column("temp", cols.at(i)->columnMode());
-                it.toFront();
-                int j = 0;
-                // put the values in the right order into temp_col
-                while (it.hasNext()) {
-                    temp_col->copy(cols.at(i), it.peekNext().second, j, 1);
-                    temp_col->setMasked(cols.at(i)->isMasked(it.next().second));
-                    j++;
-                }
-                // copy the sorted column
-                cols.at(i)->copy(temp_col, 0, 0, rows);
-                delete temp_col;
-            }
-        }
+        const QVector<int> order = buildOrder(leading);
+        for (int i = 0; i < cols.size(); i++)
+            reorderColumn(cols.at(i), order);
     }
     endMacro();
     RESET_CURSOR;
@@ -2380,6 +2348,9 @@ void Table::save(QXmlStreamWriter *writer) const
         writer->writeCharacters(QString::number(columnWidth(col)));
         writer->writeEndElement();
     }
+    // older versions skip this element with a warning
+    if (!d_import_source.isEmpty())
+        writer->writeTextElement("import_source", d_import_source);
     writer->writeEndElement(); // "table"
 }
 
@@ -2427,6 +2398,8 @@ bool Table::load(XmlStreamReader *reader)
                 } else if (reader->name() == "column_width") {
                     if (!readColumnWidthElement(reader))
                         return false;
+                } else if (reader->name() == "import_source") {
+                    d_import_source = reader->readElementText();
                 } else // unknown element
                 {
                     reader->raiseWarning(tr("unknown element '%1'").arg(reader->name().toString()));
@@ -2752,10 +2725,30 @@ QVariant Table::Private::headerData(int section, Qt::Orientation orientation, in
             return QVariant();
         switch (role) {
         case Qt::DisplayRole:
-        case Qt::ToolTipRole:
         case Qt::EditRole:
             return d_horizontal_header_data.at(section);
+        case Qt::ToolTipRole: {
+            Column *c = d_columns.at(section);
+            QString role;
+            switch (c->plotDesignation()) {
+            case SciDAVis::X: role = Table::tr("X (independent variable)"); break;
+            case SciDAVis::Y: role = Table::tr("Y (dependent variable)"); break;
+            case SciDAVis::Z: role = Table::tr("Z"); break;
+            case SciDAVis::xErr: role = Table::tr("X error"); break;
+            case SciDAVis::yErr: role = Table::tr("Y error"); break;
+            default: role = Table::tr("none"); break;
+            }
+            QString tip = "<b>" + c->name().toHtmlEscaped() + "</b>";
+            if (!c->comment().isEmpty())
+                tip += " - " + c->comment().toHtmlEscaped();
+            tip += "<br>" + Table::tr("Role: %1").arg(role);
+            return tip;
+        }
         case Qt::DecorationRole:
+            // the number columns are the usual ones: no icon (the role has its own tag);
+            // text, date and similar columns keep theirs
+            if (d_columns.at(section)->columnMode() == SciDAVis::ColumnMode::Numeric)
+                return QVariant();
             return d_columns.at(section)->icon();
         case TableModel::CommentRole:
             return d_columns.at(section)->comment();

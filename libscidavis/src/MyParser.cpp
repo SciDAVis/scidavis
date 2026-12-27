@@ -28,6 +28,8 @@
  ***************************************************************************/
 #include "MyParser.h"
 
+#include <QCoreApplication>
+
 MyParser::MyParser() : Parser()
 {
     DefineConst(_T("pi"), M_PI);
@@ -96,134 +98,134 @@ QStringList MyParser::functionsList()
 
 QString MyParser::explainFunction(int index)
 {
-    QString blabla;
+    const char *blabla = "";
     switch (index) {
     case 0:
-        blabla = "abs(x):\n Absolute value of x.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "abs(x):\n Absolute value of x.");
         break;
 
     case 1:
-        blabla = "acos(x):\n Inverse cos function.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "acos(x):\n Inverse cos function.");
         break;
 
     case 2:
-        blabla = "acosh(x):\n Hyperbolic inverse cos function.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "acosh(x):\n Hyperbolic inverse cos function.");
         break;
 
     case 3:
-        blabla = "asin(x):\n Inverse sin function.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "asin(x):\n Inverse sin function.");
         break;
 
     case 4:
-        blabla = "asinh(x):\n Hyperbolic inverse sin function.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "asinh(x):\n Hyperbolic inverse sin function.");
         break;
     case 5:
-        blabla = "atan(x):\n Inverse tan function.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "atan(x):\n Inverse tan function.");
         break;
     case 6:
-        blabla = "atanh(x):\n  Hyperbolic inverse tan function.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "atanh(x):\n  Hyperbolic inverse tan function.");
         break;
     case 7:
-        blabla = "avg(x,y,...):\n  Mean value of all arguments.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "avg(x,y,...):\n  Mean value of all arguments.");
         break;
     case 8:
-        blabla = "bessel_j0(x):\n  Regular cylindrical Bessel function of zeroth order, J_0(x).";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "bessel_j0(x):\n  Regular cylindrical Bessel function of zeroth order, J_0(x).");
         break;
     case 9:
-        blabla = "bessel_j1(x):\n  Regular cylindrical Bessel function of first order, J_1(x).";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "bessel_j1(x):\n  Regular cylindrical Bessel function of first order, J_1(x).");
         break;
     case 10:
-        blabla = "bessel_j1(double x, int n):\n Regular cylindrical Bessel function of order n, "
-                 "J_n(x).";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "bessel_jn(double x, int n):\n Regular cylindrical Bessel function of order n, "
+                 "J_n(x).");
         break;
     case 11:
-        blabla = "bessel_y0(x):\n Irregular cylindrical Bessel function of zeroth order, Y_0(x), "
-                 "for x>0.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "bessel_y0(x):\n Irregular cylindrical Bessel function of zeroth order, Y_0(x), "
+                 "for x>0.");
         break;
     case 12:
-        blabla = "bessel_y1(x):\n Irregular cylindrical Bessel function of first order, Y_1(x), "
-                 "for x>0.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "bessel_y1(x):\n Irregular cylindrical Bessel function of first order, Y_1(x), "
+                 "for x>0.");
         break;
     case 13:
-        blabla = "bessel_yn(double x, int n):\n Irregular cylindrical Bessel function of order n, "
-                 "Y_n(x), for x>0.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "bessel_yn(double x, int n):\n Irregular cylindrical Bessel function of order n, "
+                 "Y_n(x), for x>0.");
         break;
     case 14:
-        blabla = "beta (a,b):\n Computes the Beta Function, B(a,b) = Gamma(a)*Gamma(b)/Gamma(a+b) "
-                 "for a > 0, b > 0.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "beta(a,b):\n Computes the Beta Function, B(a,b) = Gamma(a)*Gamma(b)/Gamma(a+b) "
+                 "for a > 0, b > 0.");
         break;
     case 15:
-        blabla = "cos (x):\n Calculate cosine.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "cos(x):\n Calculate cosine.");
         break;
     case 16:
-        blabla = "cosh(x):\n Hyperbolic cos function.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "cosh(x):\n Hyperbolic cos function.");
         break;
     case 17:
-        blabla = "erf(x):\n  The error function.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "erf(x):\n  The error function.");
         break;
     case 18:
-        blabla = "erfc(x):\n Complementary error function erfc(x) = 1 - erf(x).";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "erfc(x):\n Complementary error function erfc(x) = 1 - erf(x).");
         break;
     case 19:
-        blabla = "erfz(x):\n The Gaussian probability density function Z(x).";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "erfz(x):\n The Gaussian probability density function Z(x).");
         break;
     case 20:
-        blabla = "erfq(x):\n The upper tail of the Gaussian probability function Q(x).";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "erfq(x):\n The upper tail of the Gaussian probability function Q(x).");
         break;
     case 21:
-        blabla = "exp(x):\n Exponential function: e raised to the power of x.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "exp(x):\n Exponential function: e raised to the power of x.");
         break;
     case 22:
-        blabla = "gamma(x):\n Computes the Gamma function, subject to x not being a negative "
-                 "integer.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "gamma(x):\n Computes the Gamma function, subject to x not being a negative "
+                 "integer.");
         break;
     case 23:
-        blabla = "gammaln(x):\n Computes the logarithm of the Gamma function, subject to x not a "
-                 "being negative integer. For x<0, log(|Gamma(x)|) is returned.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "gammaln(x):\n Computes the logarithm of the Gamma function, subject to x not a "
+                 "being negative integer. For x<0, log(|Gamma(x)|) is returned.");
         break;
     case 24:
-        blabla = "hazard(x):\n Computes the hazard function for the normal distribution h(x) = "
-                 "erfz(x)/erfq(x).";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "hazard(x):\n Computes the hazard function for the normal distribution h(x) = "
+                 "erfz(x)/erfq(x).");
         break;
     case 25:
-        blabla = "(e1) ? (e2) : (e3): if e1 then e2 else e3.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "(e1)?(e2):(e3):\n if e1 then e2 else e3.");
         break;
     case 26:
-        blabla = "ln(x):\n Calculate natural logarithm.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "ln(x):\n Calculate natural logarithm log_e.");
         break;
     case 27:
-        blabla = "log(x):\n Calculate decimal logarithm.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "log(x):\n Calculate natural logarithm log_e, the same as ln(x).");
         break;
     case 28:
-        blabla = "log2(x):\n Calculate 	logarithm to the base 2.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "log2(x):\n Calculate binary logarithm log_2.");
         break;
     case 29:
-        blabla = "min(x,y,...):\n Calculate minimum of all arguments.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "min(x,y,...):\n Calculate minimum of all arguments.");
         break;
     case 30:
-        blabla = "max(x,y,...):\n Calculate maximum of all arguments.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "max(x,y,...):\n Calculate maximum of all arguments.");
         break;
     case 31:
-        blabla = "rint(x):\n Round to nearest integer.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "rint(x):\n Round to nearest integer.");
         break;
     case 32:
-        blabla = "sign(x):\n Sign function: -1 if x<0; 1 if x>0.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "sign(x):\n Sign function: -1 if x<0; 1 if x>0.");
         break;
     case 33:
-        blabla = "sin(x):\n Calculate sine.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "sin(x):\n Calculate sine.");
         break;
     case 34:
-        blabla = "sinh(x):\n Hyperbolic sin function.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "sinh(x):\n Hyperbolic sin function.");
         break;
     case 35:
-        blabla = "sqrt(x):\n Square root function.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "sqrt(x):\n Square root function.");
         break;
     case 36:
-        blabla = "tan(x):\n Calculate tangent function.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "tan(x):\n Calculate tangent function.");
         break;
     case 37:
-        blabla = "tanh(x):\n Hyperbolic tan function.";
+        blabla = QT_TRANSLATE_NOOP("MuParserScripting", "tanh(x):\n Hyperbolic tan function.");
         break;
     }
-    return blabla;
+    return QCoreApplication::translate("MuParserScripting", blabla);
 }

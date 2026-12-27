@@ -61,10 +61,16 @@ MultiPeakFitTool::MultiPeakFitTool(Graph *graph, ApplicationWindow *app,
 
 MultiPeakFitTool::~MultiPeakFitTool()
 {
-    if (d_picker_tool)
+    if (d_picker_tool) {
         delete d_picker_tool;
+        d_picker_tool = nullptr;
+        d_graph->plotWidget()->canvas()->releaseMouse();
+    }
     if (d_fit)
         delete d_fit;
+    for (int id : d_peak_markers)
+        d_graph->plotWidget()->removeMarker(id);
+    d_peak_markers.clear();
     d_graph->plotWidget()->canvas()->unsetCursor();
 }
 
@@ -75,14 +81,14 @@ void MultiPeakFitTool::selectPeak(QwtPlotCurve *curve, int point_index)
         return;
     d_curve = curve;
 
-    d_fit->setInitialGuess(3 * d_selected_peaks, curve->y(point_index));
-    d_fit->setInitialGuess(3 * d_selected_peaks + 1, curve->x(point_index));
+    d_fit->setInitialGuess(3 * d_selected_peaks, curveY(curve, point_index));
+    d_fit->setInitialGuess(3 * d_selected_peaks + 1, curveX(curve, point_index));
 
     QwtPlotMarker *m = new QwtPlotMarker();
     m->setLineStyle(QwtPlotMarker::VLine);
     m->setLinePen(QPen(Qt::green, 2, Qt::DashLine));
-    m->setXValue(curve->x(point_index));
-    d_graph->plotWidget()->insertMarker(m);
+    m->setXValue(curveX(curve, point_index));
+    d_peak_markers.append(d_graph->plotWidget()->insertMarker(m));
     d_graph->plotWidget()->replot();
 
     d_selected_peaks++;
@@ -109,10 +115,9 @@ void MultiPeakFitTool::finalize()
     }
 
     // remove peak line markers
-    QList<int> mrks = d_graph->plotWidget()->markerKeys();
-    int n = (int)mrks.count();
-    for (int i = 0; i < d_num_peaks; i++)
-        d_graph->plotWidget()->removeMarker(mrks[n - i - 1]);
+    for (int id : d_peak_markers)
+        d_graph->plotWidget()->removeMarker(id);
+    d_peak_markers.clear();
 
     d_graph->plotWidget()->replot();
 

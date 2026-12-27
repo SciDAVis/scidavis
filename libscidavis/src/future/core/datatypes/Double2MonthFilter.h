@@ -45,7 +45,7 @@ public:
     virtual QTime timeAt(int row) const { return dateTimeAt(row).time(); }
     virtual QDateTime dateTimeAt(int row) const
     {
-        if (!d_inputs.value(0))
+        if (!d_inputs.value(0) || d_inputs.value(0)->isInvalid(row))
             return QDateTime();
         double input_value = d_inputs.value(0)->valueAt(row);
         // Don't use Julian days here since support for years < 1 is bad

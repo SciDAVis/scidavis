@@ -98,6 +98,8 @@ double NumericDateTimeBaseFilter::offsetToDouble(const QDateTime &tDateTime) con
     switch (m_unit_interval) {
     case UnitInterval::Year: {
         // brutto
+        if (!tDateTime.isValid() || !m_date_time_0.isValid())
+            return std::numeric_limits<double>::quiet_NaN();
         int years = tDateTime.date().year() - m_date_time_0.date().year();
         // consider base date 2020/12/15 and tDateTime 2022/01/01, got 2 years in the line above
         // but in fact it is only one full year + some days, therefore value is to be corrected
@@ -106,21 +108,29 @@ double NumericDateTimeBaseFilter::offsetToDouble(const QDateTime &tDateTime) con
         retVal += years;
         auto previousYearOffset = m_date_time_0.addYears(years);
         auto daysToNextYear = previousYearOffset.daysTo(previousYearOffset.addYears(1));
-        retVal += previousYearOffset.msecsTo(tDateTime) / daysToNextYear / milliSecondsInDay;
+        if (daysToNextYear > 0)
+            retVal += previousYearOffset.msecsTo(tDateTime) / double(daysToNextYear) / milliSecondsInDay;
         return retVal;
     }
     case UnitInterval::Month: {
-        int months = tDateTime.date().month() - m_date_time_0.date().month();
+        if (!tDateTime.isValid() || !m_date_time_0.isValid())
+            return std::numeric_limits<double>::quiet_NaN();
+        int months = (tDateTime.date().year() - m_date_time_0.date().year()) * 12
+                + (tDateTime.date().month() - m_date_time_0.date().month());
         if (tDateTime < m_date_time_0.addMonths(months))
             months -= 1;
         retVal += months;
         auto previousMonthsOffset = m_date_time_0.addMonths(months);
         auto daysToNextMonth = previousMonthsOffset.daysTo(previousMonthsOffset.addMonths(1));
-        retVal += previousMonthsOffset.msecsTo(tDateTime) / daysToNextMonth / milliSecondsInDay;
+        if (daysToNextMonth > 0)
+            retVal += previousMonthsOffset.msecsTo(tDateTime) / double(daysToNextMonth)
+                    / milliSecondsInDay;
         return retVal;
     }
     case UnitInterval::Day: {
-        int days = tDateTime.date().day() - m_date_time_0.date().day();
+        if (!tDateTime.isValid() || !m_date_time_0.isValid())
+            return std::numeric_limits<double>::quiet_NaN();
+        qint64 days = m_date_time_0.date().daysTo(tDateTime.date());
         if (tDateTime < m_date_time_0.addDays(days))
             days -= 1;
         retVal += days;
@@ -144,7 +154,7 @@ QDateTime NumericDateTimeBaseFilter::makeDateTime(double input_value) const
 {
     QDateTime dateTime = m_date_time_0;
     qint64 fullUnits(floor(input_value));
-    double residual { 0.0 };
+    qint64 residual { 0 };
     switch (m_unit_interval) {
     // add full number of units to dateTime
     case UnitInterval::Year: {

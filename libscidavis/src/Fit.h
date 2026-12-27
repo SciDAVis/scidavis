@@ -112,6 +112,12 @@ protected slots:
     void scriptError(const QString &message, const QString &script_name, int line_number);
 
 private:
+    //! Reads the errors of the points that are fitted; false if one of them is missing or zero.
+    bool readErrors(Table *t, const QString &colName, std::vector<double> &errors) const;
+
+    //! Covariance of two parameters as it is shown: scaled with chi^2/dof if that was asked for.
+    double covariance(unsigned i, unsigned j) const;
+
     //! Execute the fit using GSL multidimensional minimization (Nelder-Mead Simplex).
     std::vector<double> fitGslMultimin(int &iterations, int &status);
 
@@ -119,9 +125,16 @@ private:
     std::vector<double> fitGslMultifit(int &iterations, int &status);
 
     //! Customs and stores the fit results according to the derived class specifications. Used by exponential fits.
+    //! A class that converts a parameter here must convert its errors too, see scaleCovariance().
     virtual void storeCustomFitResults(const std::vector<double> &par) { d_results = par; }
 
 protected:
+    //! Linear error propagation for a result converted from the fitted parameter i; factor = d(result)/d(parameter)
+    void scaleCovariance(unsigned i, double factor);
+
+    //! Replaces the fitted rate i by the time constant sign/rate, the covariance matrix included
+    void invertRate(unsigned i, double sign = 1.0);
+
     //! Generates argument values wrt to d_gen_function
     void generateX(std::vector<double> &X) const;
 
@@ -195,7 +208,7 @@ protected:
     //! The sum of squares of the residuals from the best-fit line
     double chi_2;
 
-    //! Specifies wheather the errors must be scaled with sqrt(chi_2/dof)
+    //! Specifies wheather the errors must be scaled with sqrt(chi_2/dof); not used for UnknownErrors
     bool d_scale_errors;
 
     //! Script used to evaluate user-defined functions.

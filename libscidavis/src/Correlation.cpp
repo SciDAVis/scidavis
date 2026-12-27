@@ -67,8 +67,10 @@ void Correlation::setDataFromTable(Table *t, const QString &colName1, const QStr
     }
 
     unsigned rows = d_table->numRows();
+    // half of the rows more, filled with zeros: the FFT takes the data as periodic, and for the largest
+    // lags the end of one column would meet the beginning of the other
     size_t td_n = 16; // tmp number of points
-    while (td_n < rows)
+    while (td_n < rows + rows / 2)
         td_n *= 2;
 
     try {
@@ -86,8 +88,8 @@ void Correlation::setDataFromTable(Table *t, const QString &colName1, const QStr
         d_x[i] = d_table->cell(i, col1);
         d_y[i] = d_table->cell(i, col2);
     }
-std::fill(d_x.begin()+rows,d_x.end(),0.0);
-std::fill(d_y.begin()+rows,d_y.end(),0.0);
+    std::fill(d_x.begin()+rows,d_x.end(),0.0);
+    std::fill(d_y.begin()+rows,d_y.end(),0.0);
 }
 
 void Correlation::output()
@@ -95,17 +97,17 @@ void Correlation::output()
     // calculate the FFTs of the two functions
     if (gsl_fft_real_radix2_transform(d_x.data(), 1, d_x.size()) == 0
         && gsl_fft_real_radix2_transform(d_y.data(), 1, d_x.size()) == 0) {
-        // multiply the FFT by its complex conjugate
-        for (unsigned i = 0; i < d_x.size() / 2; i++) {
-            if (i == 0 || i == (d_x.size() / 2) - 1)
-                d_x[i] *= d_x[i];
-            else {
-                int ni = d_x.size() - i;
-                double dReal = d_x[i] * d_y[i] + d_x[ni] * d_y[ni];
-                double dImag = d_x[i] * d_y[ni] - d_x[ni] * d_y[i];
-                d_x[i] = dReal;
-                d_x[ni] = dImag;
-            }
+        // multiply the FFT by the complex conjugate of the second FFT
+        const size_t n = d_x.size();
+        d_x[0] *= d_y[0];
+        if (n > 1)
+            d_x[n / 2] *= d_y[n / 2];
+        for (size_t i = 1; i < n / 2; i++) {
+            size_t ni = n - i;
+            double dReal = d_x[i] * d_y[i] + d_x[ni] * d_y[ni];
+            double dImag = d_x[i] * d_y[ni] - d_x[ni] * d_y[i];
+            d_x[i] = dReal;
+            d_x[ni] = dImag;
         }
     } else {
         QMessageBox::warning((ApplicationWindow *)parent(), tr("SciDAVis") + " - " + tr("Error"),

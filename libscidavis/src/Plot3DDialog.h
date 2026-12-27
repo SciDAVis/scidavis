@@ -31,6 +31,7 @@
 
 #include "Graph3D.h"
 #include <QCheckBox>
+#include <QPointer>
 
 class QComboBox;
 class QLabel;
@@ -42,7 +43,7 @@ class QSpinBox;
 class QDoubleSpinBox;
 class QTabWidget;
 class QWidget;
-class QStringList;
+#include <QStringList>
 class QStackedWidget;
 class QGroupBox;
 
@@ -120,6 +121,7 @@ public slots:
 
     void initPointsOptionsStack();
     void changeZoom(double);
+    void applyScaling();
     void changeTransparency(int val);
 
     void showLowerGreek();
@@ -128,7 +130,7 @@ public slots:
     void showGeneralTab();
 
     void pickDataColorMap();
-    void setPlot(Graph3D *plot) { d_plot = plot; };
+    void setPlot(Graph3D *plot);
 
 signals:
     void showWorksheet();
@@ -161,7 +163,7 @@ private:
     void initColorsPage();
     void initGeneralPage();
 
-    Graph3D *d_plot;
+    QPointer<Graph3D> d_plot;
     QFont titleFont, xAxisFont, yAxisFont, zAxisFont, numbersFont;
     QStringList labels, scales, tickLengths;
     QColor titleColor, meshColor, bgColor, axesColor, numColor, labelColor, gridColor;

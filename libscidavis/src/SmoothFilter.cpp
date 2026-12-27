@@ -103,6 +103,8 @@ void SmoothFilter::calculateOutputData(std::vector<double>& x, std::vector<doubl
 
 void SmoothFilter::smoothFFT(std::vector<double>& x, std::vector<double>&  y)
 {
+    if (d_x.size() < 2 || x[1] == x[0])
+        return;
     gsl_fft_real_workspace *work = gsl_fft_real_workspace_alloc(d_x.size());
     gsl_fft_real_wavetable *real = gsl_fft_real_wavetable_alloc(d_x.size());
     gsl_fft_real_transform(y.data(), 1, d_y.size(), real, work); // FFT forward
@@ -110,11 +112,13 @@ void SmoothFilter::smoothFFT(std::vector<double>& x, std::vector<double>&  y)
 
     double df = 1.0 / (double)(x[1] - x[0]);
     double lf = df / (double)d_right_points; // frequency cutoff
-    df = 0.5 * df / (double)d_x.size();
+    df /= (double)d_x.size();
 
     for (unsigned i = 0; i < d_x.size(); i++) {
         x[i] = d_x[i];
-        y[i] = i * df > lf ? 0 : y[i]; // filtering frequencies
+        // GSL halfcomplex packs Re(k) at 2k-1 and Im(k) at 2k, so frequency index is (i + 1) / 2
+        if (((i + 1) / 2) * df > lf + 1e-6 * df) // rounding must not drop the limit itself
+            y[i] = 0.0;
     }
 
     gsl_fft_halfcomplex_wavetable *hc = gsl_fft_halfcomplex_wavetable_alloc(d_y.size());
@@ -125,32 +129,28 @@ void SmoothFilter::smoothFFT(std::vector<double>& x, std::vector<double>&  y)
 
 void SmoothFilter::smoothAverage(std::vector<double>&, std::vector<double>&  y)
 {
-    int p2 = d_right_points / 2;
-    double m = double(2 * p2 + 1);
-    double aux = 0.0;
-    std::vector<double> s(d_y.size());
+    const size_t n = d_y.size();
+    if (n < 3)
+        return;
+    const size_t p2 = std::min(static_cast<size_t>(std::max(0, d_right_points / 2)), (n - 1) / 2);
+    if (p2 == 0)
+        return;
+    const double m = double(2 * p2 + 1);
+    std::vector<double> s(n);
+
+    // O(N) prefix-sum sliding window (exact match for edge and interior averages)
+    std::vector<double> pref(n + 1, 0.0);
+    for (size_t i = 0; i < n; ++i)
+        pref[i + 1] = pref[i] + y[i];
 
     s[0] = y[0];
-    for (int i = 1; i < p2; i++) {
-        aux = 0.0;
-        for (int j = -i; j <= i; j++)
-            aux += y[i + j];
-
-        s[i] = aux / (double)(2 * i + 1);
-    }
-    for (unsigned i = p2; i < d_y.size() - p2; i++) {
-        aux = 0.0;
-        for (int j = -p2; j <= p2; j++)
-            aux += y[i + j];
-
-        s[i] = aux / m;
-    }
-    for (unsigned i = d_y.size() - p2; i < d_y.size() - 1; i++) {
-        aux = 0.0;
-        for (int j = (int)(i + 1 - d_y.size()); j < (int)(d_y.size() - i); j++)
-            aux += y[i + j];
-
-        s[i] = aux / (double)(2 * (d_y.size() - i - 1) + 1);
+    for (size_t i = 1; i < p2; ++i)
+        s[i] = (pref[2 * i + 1] - pref[0]) / double(2 * i + 1);
+    for (size_t i = p2; i < n - p2; ++i)
+        s[i] = (pref[i + p2 + 1] - pref[i - p2]) / m;
+    for (size_t i = n - p2; i < n - 1; ++i) {
+        const size_t r = n - 1 - i;
+        s[i] = (pref[i + r + 1] - pref[i - r]) / double(2 * r + 1);
     }
     s.back() = y.back();
     y = std::move(s);
@@ -272,21 +272,13 @@ void SmoothFilter::smoothSavGol(std::vector<double>&, std::vector<double>&  y_in
     // it)
     std::vector<double> result(y_inout.size());
 
-    // near left edge: use interpolation of (points) left-most input values
-    // i.e. we deviate from the specified left/right points to use
-    /*
-    for (int i=0; i<d_left_points; i++) {
-            double convolution = 0.0;
-            for (int k=0; k<points; k++)
-                    convolution += gsl_matrix_get(h, i, k) * y_inout[k];
-            result[i] =  convolution;
-    }
-    */
-    // legacy behaviour: handle left edge by zero padding
+    // near the left edge: evaluate the polynomial fitted to the (points) left-most input values
+    // (row i of h gives the smoothed value at position i of the window); this keeps polynomials
+    // up to the chosen order exact up to the first point, instead of padding with zeros
     for (int i = 0; i < d_left_points; i++) {
         double convolution = 0.0;
-        for (int k = d_left_points - i; k < points; k++)
-            convolution += gsl_matrix_get(h, d_left_points, k) * y_inout[i - d_left_points + k];
+        for (int k = 0; k < points; k++)
+            convolution += gsl_matrix_get(h, i, k) * y_inout[k];
         result[i] = convolution;
     }
     // central part: convolve with fixed row of h (as given by number of left points to use)
@@ -296,11 +288,12 @@ void SmoothFilter::smoothSavGol(std::vector<double>&, std::vector<double>&  y_in
             convolution += gsl_matrix_get(h, d_left_points, k) * y_inout[i - d_left_points + k];
         result[i] = convolution;
     }
-    // legacy behaviour: handle right edge by zero padding
+    // near the right edge: the same with the (points) right-most input values
     for (unsigned i = y_inout.size() - d_right_points; i < y_inout.size(); i++) {
+        const unsigned first = y_inout.size() - points;
         double convolution = 0.0;
-        for (unsigned k = 0; i - d_left_points + k < y_inout.size(); k++)
-            convolution += gsl_matrix_get(h, d_left_points, k) * y_inout[i - d_left_points + k];
+        for (int k = 0; k < points; k++)
+            convolution += gsl_matrix_get(h, i - first, k) * y_inout[first + k];
         result[i] = convolution;
     }
 

@@ -26,6 +26,7 @@
  *   Boston, MA  02110-1301  USA                                           *
  *                                                                         *
  ***************************************************************************/
+#include "QwtCompat.h"
 #include <qwt_plot.h>
 #include "PlotCurve.h"
 
@@ -55,11 +56,10 @@ public slots:
     void updateBoundingRect();
 
 private:
-    void draw(QPainter *painter, const QwtScaleMap &xMap, const QwtScaleMap &yMap, int from,
-              int to) const;
+    void drawSeries(QPainter *painter, const QwtScaleMap &xMap, const QwtScaleMap &yMap, const QRectF &canvasRect, int from, int to) const override;
 
-    void drawPie(QPainter *painter, const QwtScaleMap &xMap, const QwtScaleMap &yMap, int from,
-                 int to) const;
+    void drawPie(QPainter *painter, const QwtScaleMap &xMap, const QwtScaleMap &yMap,
+                 const QRectF &canvasRect, int from, int to) const;
 
     int d_pie_ray, d_first_color;
     //! Keeps track of the left side position of the pie bounding rectangle in scale coordinates.

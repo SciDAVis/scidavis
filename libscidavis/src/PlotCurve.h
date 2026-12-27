@@ -29,8 +29,17 @@
 #ifndef PLOTCURVE_H
 #define PLOTCURVE_H
 
+#include "QwtCompat.h"
 #include <qwt_plot_curve.h>
 #include "Table.h"
+
+//! One x value for a whole array of y values (used by box plots).
+struct QwtSingleArrayData
+{
+    QwtSingleArrayData(const double x, QVector<double> y, size_t = 0) : d_x(x), d_y(y) {}
+    double d_x;
+    QVector<double> d_y;
+};
 
 //! Abstract 2D plot curve class
 class PlotCurve : public QwtPlotCurve
@@ -42,10 +51,42 @@ public:
     int type() const { return d_type; };
     void setType(int t) { d_type = t; };
 
-    QwtDoubleRect boundingRect() const;
+    // Qwt 5 style access to the samples, kept so that the rest of the code reads the same
+    double x(int i) const
+    {
+        if (i == 0 && dataSize() == 0 && d_has_single_x)
+            return d_single_x;
+        return sample(i).x();
+    }
+    double y(int i) const { return sample(i).y(); }
+    void setData(const double *x, const double *y, int size) { setSamples(x, y, size); }
+
+    // Qwt 5 style, value based symbol access (Qwt 6 hands out owned pointers)
+    Symbol symbol() const
+    {
+        const QwtSymbol *s = QwtPlotCurve::symbol();
+        return s ? Symbol(*s) : Symbol();
+    }
+    void setSymbol(const QwtSymbol &s) { QwtPlotCurve::setSymbol(Symbol(s).clone()); }
+    void setData(const QVector<double> &x, const QVector<double> &y) { setSamples(x, y); }
+    void setData(const QwtSingleArrayData &d)
+    {
+        d_single_x = d.d_x;
+        d_has_single_x = true;
+        setSamples(QVector<double>(d.d_y.size(), d.d_x), d.d_y);
+    }
+
+    QRectF boundingRect() const;
 
 protected:
+    //! In a vector file (PDF, SVG) symbols outside of the canvas are left out
+    void drawSymbols(QPainter *painter, const QwtSymbol &symbol, const QwtScaleMap &xMap,
+                     const QwtScaleMap &yMap, const QRectF &canvasRect, int from,
+                     int to) const override;
+
     int d_type;
+    double d_single_x = 0.0;
+    bool d_has_single_x = false;
 };
 
 class DataCurve : public PlotCurve
@@ -95,6 +136,8 @@ public:
      * Column ids are of the form '&lt;name of table> "_" &lt;name of column>'.
      */
     virtual QString plotAssociation();
+    //! The same for the user: "table: x(X),y(Y)", without the name of the table before every column.
+    QString shownAssociation();
     virtual void updateColumnNames(const QString &oldName, const QString &newName,
                                    bool updateTableName);
 
@@ -131,7 +174,6 @@ protected:
     //! Last row of #d_tabel to be plotted, provided all relevant columns have valid entries.
     int d_end_row;
 
-private:
     /**
      * \brief Mapping of curve indices to row indices in #d_table.
      *
@@ -143,6 +185,8 @@ private:
      * and has to store it like this.
      */
     mutable QVector<int> d_index_to_row;
+
+private:
     bool validCurveType();
 };
 #endif

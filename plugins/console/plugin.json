@@ -1,0 +1,74 @@
+{
+  "id": "console",
+  "name": "IPython console",
+  "version": "1.0.0",
+  "scidavis": "3.6",
+  "author": "SciDAVis project",
+  "license": "GPL-2.0-or-later",
+  "module": "scidavisConsole",
+  "description": "An IPython console that works with the tables and graphs of the project; it can run in another Python (a venv, uv, conda) with its packages",
+  "submenu": {
+    "text": "&IPython Console",
+    "tooltip": "An IPython console that works with the project's tables and graphs"
+  },
+  "actions": [
+    {
+      "id": "window",
+      "menu": "submenu",
+      "call": "window",
+      "text": "In a separate &window",
+      "checkable": true
+    },
+    {
+      "id": "tab",
+      "menu": "submenu",
+      "call": "tab",
+      "text": "In a &tab",
+      "checkable": true
+    },
+    {
+      "id": "panel",
+      "menu": "submenu",
+      "call": "panel",
+      "text": "In a &panel at the bottom",
+      "checkable": true
+    },
+    {
+      "id": "save",
+      "menu": "submenu",
+      "call": "save_note",
+      "separator": true,
+      "text": "&Save the console commands to a note",
+      "tooltip": "Put the commands typed in the console into the note \"IPython_session\" of the project"
+    },
+    {
+      "id": "python",
+      "menu": "submenu",
+      "call": "choose_python",
+      "text": "Python of the &console...",
+      "tooltip": "Run the console in another Python (a venv, uv, conda or a system one) with its packages"
+    },
+    {
+      "id": "show",
+      "menu": "view",
+      "toolbar": true,
+      "icon": "console.svg",
+      "checkable": true,
+      "call": "toggle",
+      "text": "&IPython Console",
+      "tooltip": "An IPython console that works with the project's tables and graphs"
+    }
+  ],
+  "hooks": {
+    "start": "start",
+    "before_save": "before_save",
+    "before_close": "before_close",
+    "theme": "theme",
+    "unload": "unload",
+    "run_code": "run_code",
+    "stop_code": "stop_code",
+    "send_code": "send_code",
+    "choose": "choose_python"
+  },
+  "start_if": "/General/IPythonOpen"
+}

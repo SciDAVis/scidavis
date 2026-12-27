@@ -30,6 +30,7 @@
 #include "MyParser.h"
 
 #include <QDateTime>
+#include <cmath>
 #include <QMessageBox>
 
 #include <qwt_painter.h>
@@ -41,11 +42,23 @@ ScaleDraw::ScaleDraw(const QString &s)
 }
 
 ScaleDraw::ScaleDraw(const ScaleDraw &other, const QString &s)
-    : QwtScaleDraw(other),
+    : QwtScaleDraw(),
       formula_string(s),
-      d_minTicks(other.majorTicksStyle()),
-      d_majTicks(other.minorTicksStyle())
+      d_minTicks(other.minorTicksStyle()),
+      d_majTicks(other.majorTicksStyle())
 {
+    // QwtScaleDraw is not copyable in Qwt 6: take over what the old copy carried
+    setAlignment(other.alignment());
+    setLabelAlignment(other.labelAlignment());
+    setLabelRotation(other.labelRotation());
+    setSpacing(other.spacing());
+    setPenWidthF(other.penWidthF());
+    setMinimumExtent(other.minimumExtent());
+    for (int t = QwtScaleDiv::MinorTick; t < QwtScaleDiv::NTickTypes; ++t)
+        setTickLength(QwtScaleDiv::TickType(t), other.tickLength(QwtScaleDiv::TickType(t)));
+    enableComponent(QwtAbstractScaleDraw::Backbone, other.hasComponent(QwtAbstractScaleDraw::Backbone));
+    enableComponent(QwtAbstractScaleDraw::Ticks, other.hasComponent(QwtAbstractScaleDraw::Ticks));
+    enableComponent(QwtAbstractScaleDraw::Labels, other.hasComponent(QwtAbstractScaleDraw::Labels));
     other.labelFormat(d_fmt, d_prec);
     invalidateCache();
 }
@@ -56,10 +69,8 @@ double ScaleDraw::transformValue(double value) const
         double lbl = 0.0;
         try {
             MyParser parser;
-            if (formula_string.contains("x"))
-                parser.DefineVar(_T("x"), &value);
-            else if (formula_string.contains("y"))
-                parser.DefineVar(_T("y"), &value);
+            parser.DefineVar(_T("x"), &value); // both: there is an "x" in exp(y) too
+            parser.DefineVar(_T("y"), &value);
 
             parser.SetExpr(formula_string.toUtf8().constData());
             lbl = parser.Eval();
@@ -88,6 +99,7 @@ void ScaleDraw::setLabelFormat(char f, int prec)
 {
     d_fmt = f;
     d_prec = prec;
+    invalidateCache();
 }
 
 /*!
@@ -108,18 +120,18 @@ void ScaleDraw::labelFormat(char &f, int &prec) const
     prec = d_prec;
 }
 
-void ScaleDraw::drawTick(QPainter *p, double value, int len) const
+void ScaleDraw::drawTick(QPainter *p, double value, double len) const
 {
     QwtScaleDiv scDiv = scaleDiv();
-    QwtValueList majTicks = scDiv.ticks(QwtScaleDiv::MajorTick);
+    QList<double> majTicks = scDiv.ticks(QwtScaleDiv::MajorTick);
     if (majTicks.contains(value) && (d_majTicks == In || d_majTicks == None))
         return;
 
-    QwtValueList medTicks = scDiv.ticks(QwtScaleDiv::MediumTick);
+    QList<double> medTicks = scDiv.ticks(QwtScaleDiv::MediumTick);
     if (medTicks.contains(value) && (d_minTicks == In || d_minTicks == None))
         return;
 
-    QwtValueList minTicks = scDiv.ticks(QwtScaleDiv::MinorTick);
+    QList<double> minTicks = scDiv.ticks(QwtScaleDiv::MinorTick);
     if (minTicks.contains(value) && (d_minTicks == In || d_minTicks == None))
         return;
 
@@ -140,8 +152,8 @@ QwtText QwtTextScaleDraw::label(double value) const
     if (!scDiv.contains(value))
         return QwtText();
 
-    int int_value = (int)(value + value / 1e6);
-    if (labels.contains(int_value))
+    const int int_value = qRound(value); // a tick between two rows has no text
+    if (std::fabs(value - int_value) < 1e-6 && labels.contains(int_value))
         return QwtText(labels[int_value]);
     else
         return QwtText();
@@ -164,7 +176,7 @@ QString TimeScaleDraw::origin()
 
 QwtText TimeScaleDraw::label(double value) const
 {
-    QTime t = t_origin.addMSecs((int)value);
+    QTime t = t_origin.addMSecs(qRound(value));
     return QwtText(t.toString(t_format));
 }
 
@@ -187,9 +199,9 @@ QwtText DateScaleDraw::label(double value) const
 {
     QDate t;
     if (t_origin.isValid())
-        t = t_origin.addDays((int)floor(value));
+        t = t_origin.addDays((int)floor(value + 1e-6));
     else
-        t = QDate::fromJulianDay((int)floor(value));
+        t = QDate::fromJulianDay((int)floor(value + 1e-6));
     return QwtText(t.toString(t_format));
 }
 
@@ -225,7 +237,7 @@ WeekDayScaleDraw::WeekDayScaleDraw(NameFormat format) : d_format(format) { }
 
 QwtText WeekDayScaleDraw::label(double value) const
 {
-    int val = int(transformValue(value)) % 7;
+    int val = int(floor(transformValue(value) + 1e-6)) % 7 /* 2.9999999 is 3 */;
 
     if (val < 0)
         val = 7 - abs(val);
@@ -259,7 +271,7 @@ MonthScaleDraw::MonthScaleDraw(NameFormat format) : d_format(format) { }
 
 QwtText MonthScaleDraw::label(double value) const
 {
-    int val = int(transformValue(value)) % 12;
+    int val = int(floor(transformValue(value) + 1e-6)) % 12;
 
     if (val < 0)
         val = 12 - abs(val);
@@ -300,14 +312,13 @@ QwtText QwtSupersciptsScaleDraw::label(double value) const
     int prec;
     labelFormat(f, prec);
 
-    QString txt = QLocale().toString(transformValue(value), 'e', prec);
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
+    QString txt = QLocale::c().toString(transformValue(value), 'e', prec);
     QStringList list = txt.split("e", Qt::SkipEmptyParts);
-#else
-    QStringList list = txt.split("e", QString::SkipEmptyParts);
-#endif
+    if (list.size() < 2)
+        return QwtText(txt);
     if (list[0].toDouble() == 0.0)
         return QString("0");
+    list[0] = QLocale().toString(list[0].toDouble(), 'f', prec);
 
     QString s = list[1];
     int l = s.length();

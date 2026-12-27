@@ -28,6 +28,7 @@
  *   Boston, MA  02110-1301  USA                                           *
  *                                                                         *
  ***************************************************************************/
+#include <qwt_picker_machine.h>
 #include "ScreenPickerTool.h"
 #include "Graph.h"
 #include "Plot.h"
@@ -44,7 +45,7 @@ ScreenPickerTool::ScreenPickerTool(Graph *graph, const QObject *status_target,
     d_selection_marker.setLineStyle(QwtPlotMarker::Cross);
     d_selection_marker.setLinePen(QPen(Qt::red, 1));
     setTrackerMode(QwtPicker::AlwaysOn);
-    setSelectionFlags(QwtPicker::PointSelection | QwtPicker::ClickSelection);
+    setStateMachine(new QwtPickerClickPointMachine());
     d_graph->plotWidget()->canvas()->setCursor(QCursor(QPixmap(":/cursor.xpm"), -1, -1));
 
     if (status_target)
@@ -63,8 +64,8 @@ void ScreenPickerTool::append(const QPoint &point)
 {
     //	QwtPlotPicker::append(point);
 
-    QwtDoublePoint pos = invTransform(point);
-    emit statusText(trackerText(pos).text());
+    QPointF pos = invTransform(point);
+    emit statusText(trackerTextF(pos).text());
 
     d_selection_marker.setValue(pos);
     if (d_selection_marker.plot() == NULL)
@@ -95,7 +96,7 @@ bool ScreenPickerTool::eventFilter(QObject *obj, QEvent *event)
     return QwtPlotPicker::eventFilter(obj, event);
 }
 
-QwtText ScreenPickerTool::trackerText(const QwtDoublePoint &point) const
+QwtText ScreenPickerTool::trackerTextF(const QPointF &point) const
 {
     return plot()->axisScaleDraw(xAxis())->label(point.x()).text() + ", "
             + plot()->axisScaleDraw(yAxis())->label(point.y()).text();

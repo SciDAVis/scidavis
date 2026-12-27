@@ -34,7 +34,7 @@
 #include <QList>
 #include <QRect>
 
-class QPoint;
+#include <QPoint>
 class QwtPlotMarker;
 class Legend;
 class ArrowMarker;

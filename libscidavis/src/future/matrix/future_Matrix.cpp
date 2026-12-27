@@ -28,6 +28,7 @@
  *   Boston, MA  02110-1301  USA                                           *
  *                                                                         *
  ***************************************************************************/
+#include "SvgIcon.h"
 #include "matrix/future_Matrix.h"
 #include "Matrix.h"
 #include "core/future_Folder.h"
@@ -81,13 +82,14 @@ Matrix::Matrix() : AbstractPart("temp"), scripted(0)
 Matrix::Matrix() : AbstractPart("temp")
 #endif
 {
+    d_matrix_private = nullptr;
     d_view = NULL;
     createActions();
 }
 
 Matrix::~Matrix()
 {
-    //  delete d_view.data();
+    delete d_matrix_private;
 }
 
 void Matrix::setView(MatrixView *view)
@@ -241,13 +243,15 @@ void Matrix::copySelection()
 
     WAIT_CURSOR;
     QString output_str;
+    QLocale locale;
+    locale.setNumberOptions(locale.numberOptions() | QLocale::OmitGroupSeparator);
 
     for (int r = 0; r < rows; r++) {
         for (int c = 0; c < cols; c++) {
             if (d_view->isCellSelected(first_row + r, first_col + c))
-                output_str += QLocale().toString(cell(first_row + r, first_col + c),
-                                                 d_matrix_private->numericFormat(),
-                                                 16); // copy with max. precision
+                output_str += locale.toString(cell(first_row + r, first_col + c),
+                                              d_matrix_private->numericFormat(),
+                                              QLocale::FloatingPointShortest); // all digits
             if (c < cols - 1)
                 output_str += "\t";
         }
@@ -278,11 +282,13 @@ void Matrix::pasteIntoSelection()
 
     const QClipboard *clipboard = QApplication::clipboard();
     const QMimeData *mimeData = clipboard->mimeData();
-    ;
-    if (mimeData->hasText()) {
-        QString input_str = QString(clipboard->text());
+    if (mimeData && mimeData->hasText()) {
+        QString input_str = clipboard->text();
+        while (input_str.endsWith('\n') || input_str.endsWith('\r')) // not one more row
+            input_str.chop(1);
         QList<QStringList> cell_texts;
-        QStringList input_rows(input_str.split(QRegExp("\\n|\\r\\n|\\r")));
+        static const QRegularExpression rowSplitRe("\\n|\\r\\n|\\r");
+        QStringList input_rows(input_str.split(rowSplitRe));
         input_row_count = input_rows.count();
         input_col_count = 0;
         for (int i = 0; i < input_row_count; i++) {
@@ -316,15 +322,26 @@ void Matrix::pasteIntoSelection()
             d_view->setCellsSelected(first_row, first_col, last_row, last_col);
         }
 
-        rows = last_row - first_row + 1;
-        cols = last_col - first_col + 1;
-        for (int r = 0; r < rows && r < input_row_count; r++) {
-            for (int c = 0; c < cols && c < input_col_count; c++) {
-                if (d_view->isCellSelected(first_row + r, first_col + c)
-                    && (c < cell_texts.at(r).count())) {
-                    setCell(first_row + r, first_col + c, cell_texts.at(r).at(c).toDouble());
+        rows = qMin(last_row - first_row + 1, input_row_count);
+        cols = qMin(last_col - first_col + 1, input_col_count);
+        if (rows > 0 && cols > 0) {
+            const QLocale loc;
+            std::vector<std::vector<std::pair<double, bool>>> vals(
+                    rows, std::vector<std::pair<double, bool>>(cols, { 0.0, false }));
+            for (int r = 0; r < rows; r++) {
+                for (int c = 0; c < cols; c++) {
+                    if (d_view->isCellSelected(first_row + r, first_col + c)
+                        && (c < cell_texts.at(r).count())) {
+                        const QString &s = cell_texts.at(r).at(c);
+                        bool ok = false;
+                        double v = loc.toDouble(s, &ok);
+                        if (!ok)
+                            v = QLocale::c().toDouble(s, &ok);
+                        vals[r][c] = { ok ? v : 0.0, true };
+                    }
                 }
             }
+            setCells(first_row, first_col, vals);
         }
     }
     endMacro();
@@ -562,65 +579,51 @@ void Matrix::createActions()
     QIcon *icon_temp;
 
     // selection related actions
-    action_cut_selection = new QAction(QIcon(QPixmap(":/cut.xpm")), tr("Cu&t"), this);
+    action_cut_selection = new QAction(themeIcon("cut", ":/cut.xpm"), tr("Cu&t"), this);
     actionManager()->addAction(action_cut_selection, "cut_selection");
 
-    action_copy_selection = new QAction(QIcon(QPixmap(":/copy.xpm")), tr("&Copy"), this);
+    action_copy_selection = new QAction(themeIcon("copy", ":/copy.xpm"), tr("&Copy"), this);
     actionManager()->addAction(action_copy_selection, "copy_selection");
 
-    action_paste_into_selection = new QAction(QIcon(QPixmap(":/paste.xpm")), tr("Past&e"), this);
+    action_paste_into_selection = new QAction(themeIcon("paste", ":/paste.xpm"), tr("Past&e"), this);
     actionManager()->addAction(action_paste_into_selection, "paste_into_selection");
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/clear.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/clear.png"));
+    icon_temp = new QIcon(themeIcon("clear", ":/32x32/clear.png"));
     action_clear_selection = new QAction(*icon_temp, tr("Clea&r", "clear selection"), this);
     actionManager()->addAction(action_clear_selection, "clear_selection");
     delete icon_temp;
 
     // matrix related actions
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/fx.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/fx.png"));
+    icon_temp = new QIcon(themeIcon("fx", ":/32x32/fx.png"));
     action_set_formula = new QAction(*icon_temp, tr("Assign &Formula"), this);
     action_set_formula->setShortcut(tr("Alt+Q"));
     actionManager()->addAction(action_set_formula, "set_formula");
     delete icon_temp;
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/recalculate.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/recalculate.png"));
+    icon_temp = new QIcon(themeIcon("recalculate", ":/32x32/recalculate.png"));
     action_recalculate = new QAction(*icon_temp, tr("Recalculate"), this);
     action_recalculate->setShortcut(tr("Ctrl+Return"));
     actionManager()->addAction(action_recalculate, "recalculate");
     delete icon_temp;
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/table_options.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/table_options.png"));
+    icon_temp = new QIcon(themeIcon("table_options", ":/32x32/table_options.png"));
     action_toggle_tabbar =
-            new QAction(*icon_temp, QString("Show/Hide Controls"), this); // show/hide control tabs
+            new QAction(*icon_temp, tr("Show/Hide Controls"), this); // show/hide control tabs
     action_toggle_tabbar->setShortcut(tr("F12"));
     actionManager()->addAction(action_toggle_tabbar, "toggle_tabbar");
     delete icon_temp;
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/select_all.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/select_all.png"));
+    icon_temp = new QIcon(themeIcon("select_all", ":/32x32/select_all.png"));
     action_select_all = new QAction(*icon_temp, tr("Select All"), this);
     actionManager()->addAction(action_select_all, "select_all");
     delete icon_temp;
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/clear_table.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/clear_table.png"));
+    icon_temp = new QIcon(themeIcon("clear_table", ":/32x32/clear_table.png"));
     action_clear_matrix = new QAction(*icon_temp, tr("Clear Matrix"), this);
     actionManager()->addAction(action_clear_matrix, "clear_matrix");
     delete icon_temp;
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/go_to_cell.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/go_to_cell.png"));
+    icon_temp = new QIcon(themeIcon("go_to_cell", ":/32x32/go_to_cell.png"));
     action_go_to_cell = new QAction(*icon_temp, tr("&Go to Cell"), this);
     action_go_to_cell->setShortcut(tr("Ctrl+Alt+G"));
     actionManager()->addAction(action_go_to_cell, "go_to_cell");
@@ -638,12 +641,12 @@ void Matrix::createActions()
     action_import_image = new QAction(tr("&Import Image", "import image as matrix"), this);
     actionManager()->addAction(action_import_image, "import_image");
 
-    action_duplicate = new QAction(QIcon(QPixmap(":/duplicate.xpm")),
+    action_duplicate = new QAction(themeIcon("duplicate", ":/duplicate.xpm"),
                                    tr("&Duplicate", "duplicate matrix"), this);
     actionManager()->addAction(action_duplicate, "duplicate");
 
     action_dimensions_dialog =
-            new QAction(QIcon(QPixmap(":/resize.xpm")), tr("&Dimensions", "matrix size"), this);
+            new QAction(themeIcon("resize", ":/resize.xpm"), tr("&Dimensions", "matrix size"), this);
     actionManager()->addAction(action_dimensions_dialog, "dimensions_dialog");
 
     action_edit_coordinates = new QAction(tr("Set &Coordinates"), this);
@@ -653,62 +656,46 @@ void Matrix::createActions()
     actionManager()->addAction(action_edit_format, "edit_format");
 
     // column related actions
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/insert_column.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/insert_column.png"));
+    icon_temp = new QIcon(themeIcon("insert_column", ":/32x32/insert_column.png"));
     action_insert_columns = new QAction(*icon_temp, tr("&Insert Empty Columns"), this);
     actionManager()->addAction(action_insert_columns, "insert_columns");
     delete icon_temp;
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/remove_column.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/remove_column.png"));
+    icon_temp = new QIcon(themeIcon("remove_column", ":/32x32/remove_column.png"));
     action_remove_columns = new QAction(*icon_temp, tr("Remo&ve Columns"), this);
     actionManager()->addAction(action_remove_columns, "remove_columns");
     delete icon_temp;
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/clear_column.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/clear_column.png"));
+    icon_temp = new QIcon(themeIcon("clear_column", ":/32x32/clear_column.png"));
     action_clear_columns = new QAction(*icon_temp, tr("Clea&r Columns"), this);
     actionManager()->addAction(action_clear_columns, "clear_columns");
     delete icon_temp;
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/add_columns.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/add_columns.png"));
+    icon_temp = new QIcon(themeIcon("add_columns", ":/32x32/add_columns.png"));
     action_add_columns = new QAction(*icon_temp, tr("&Add Columns"), this);
     actionManager()->addAction(action_add_columns, "add_columns");
     delete icon_temp;
 
     // row related actions
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/insert_row.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/insert_row.png"));
+    icon_temp = new QIcon(themeIcon("insert_row", ":/32x32/insert_row.png"));
     action_insert_rows = new QAction(*icon_temp, tr("&Insert Empty Rows"), this);
     ;
     actionManager()->addAction(action_insert_rows, "insert_rows");
     delete icon_temp;
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/remove_row.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/remove_row.png"));
+    icon_temp = new QIcon(themeIcon("remove_row", ":/32x32/remove_row.png"));
     action_remove_rows = new QAction(*icon_temp, tr("Remo&ve Rows"), this);
     ;
     actionManager()->addAction(action_remove_rows, "remove_rows");
     delete icon_temp;
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/clear_row.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/clear_row.png"));
+    icon_temp = new QIcon(themeIcon("clear_row", ":/32x32/clear_row.png"));
     action_clear_rows = new QAction(*icon_temp, tr("Clea&r Rows"), this);
     ;
     actionManager()->addAction(action_clear_rows, "clear_rows");
     delete icon_temp;
 
-    icon_temp = new QIcon();
-    icon_temp->addPixmap(QPixmap(":/16x16/add_rows.png"));
-    icon_temp->addPixmap(QPixmap(":/32x32/add_rows.png"));
+    icon_temp = new QIcon(themeIcon("add_rows", ":/32x32/add_rows.png"));
     action_add_rows = new QAction(*icon_temp, tr("&Add Rows"), this);
     ;
     actionManager()->addAction(action_add_rows, "add_rows");
@@ -1059,7 +1046,7 @@ void Matrix::addColumns()
     if (!d_view)
         return;
     WAIT_CURSOR;
-    int count = d_view->selectedRowCount(false);
+    int count = d_view->selectedColumnCount(false);
     beginMacro(QObject::tr("%1: add %2 column(s)").arg(name()).arg(count));
     exec(new MatrixInsertColumnsCmd(d_matrix_private, columnCount(), count));
     endMacro();
@@ -1178,10 +1165,10 @@ void Matrix::save(QXmlStreamWriter *writer) const
     writer->writeAttribute("displayed_digits", QString::number(displayedDigits()));
     writer->writeEndElement();
     writer->writeStartElement("coordinates");
-    writer->writeAttribute("x_start", QString::number(xStart()));
-    writer->writeAttribute("x_end", QString::number(xEnd()));
-    writer->writeAttribute("y_start", QString::number(yStart()));
-    writer->writeAttribute("y_end", QString::number(yEnd()));
+    writer->writeAttribute("x_start", QString::number(xStart(), 'g', QLocale::FloatingPointShortest));
+    writer->writeAttribute("x_end", QString::number(xEnd(), 'g', QLocale::FloatingPointShortest));
+    writer->writeAttribute("y_start", QString::number(yStart(), 'g', QLocale::FloatingPointShortest));
+    writer->writeAttribute("y_end", QString::number(yEnd(), 'g', QLocale::FloatingPointShortest));
     writer->writeEndElement();
 
     for (int col = 0; col < cols; col++)
@@ -1488,18 +1475,20 @@ void Matrix::setCells(
         const int startRow, const int startCol,
                       const std::vector<std::vector<std::pair<double, bool>>> &values)
 {
+    if (values.empty())
+        return;
+    const auto maxRowIt = std::max_element(values.cbegin(), values.cend(),
+                                           [](const std::vector<std::pair<double, bool>> &a,
+                                              const std::vector<std::pair<double, bool>> &b) {
+                                               return a.size() < b.size();
+                                           });
+    if (maxRowIt->empty())
+        return;
     WAIT_CURSOR;
-    auto lastRow = startRow + values.size() - 1;
-    auto lastCol = startCol
-            + std::max_element(values.cbegin(), values.cend(),
-                               [](const std::vector<std::pair<double, bool>> &a,
-                                  const std::vector<std::pair<double, bool>> &b) {
-                                   return a.size() > b.size();
-                               })
-                      ->size() - 1;
+    auto lastRow = startRow + static_cast<int>(values.size()) - 1;
+    auto lastCol = startCol + static_cast<int>(maxRowIt->size()) - 1;
     exec(new MatrixSetCellsCmd(d_matrix_private, startRow, lastRow, startCol, lastCol, values));
     RESET_CURSOR;
-
 }
 
 void Matrix::mirrorHorizontally()
@@ -1621,10 +1610,15 @@ void Matrix::Private::removeColumns(int first, int count)
     Q_ASSERT(first >= 0);
     Q_ASSERT(first + count <= d_column_count);
     d_data.remove(first, count);
-    for (int i = 0; i < count; i++)
-        d_column_widths.removeAt(first);
+    d_column_widths.remove(first, count);
     d_column_count -= count;
     emit d_owner->columnsRemoved(first, count);
+}
+
+void Matrix::Private::showSizes()
+{
+    if (d_owner->d_view)
+        d_owner->d_view->rereadSectionSizes();
 }
 
 void Matrix::Private::insertRows(int before, int count)
@@ -1633,10 +1627,8 @@ void Matrix::Private::insertRows(int before, int count)
     Q_ASSERT(before >= 0);
     Q_ASSERT(before <= d_row_count);
     for (int col = 0; col < d_column_count; col++)
-        for (int i = 0; i < count; i++)
-            d_data[col].insert(before + i, 0.0);
-    for (int i = 0; i < count; i++)
-        d_row_heights.insert(before + i, Matrix::defaultRowHeight());
+        d_data[col].insert(before, count, 0.0);
+    d_row_heights.insert(before, count, Matrix::defaultRowHeight());
 
     d_row_count += count;
     emit d_owner->rowsInserted(before, count);
@@ -1649,8 +1641,7 @@ void Matrix::Private::removeRows(int first, int count)
     Q_ASSERT(first + count <= d_row_count);
     for (int col = 0; col < d_column_count; col++)
         d_data[col].remove(first, count);
-    for (int i = 0; i < count; i++)
-        d_row_heights.removeAt(first);
+    d_row_heights.remove(first, count);
 
     d_row_count -= count;
     emit d_owner->rowsRemoved(first, count);

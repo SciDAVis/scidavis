@@ -72,7 +72,7 @@ extern "C" MY_EXPORT const char *parameters()
 extern "C" MY_EXPORT double function_eval(double x, double *params)
 {
     double t2 = params[1] * params[1];
-    return (params[0] * t2 * x / (1 + 4 * M_SQRTPI * x * x * t2));
+    return (params[0] * t2 * x / (1 + 4 * M_PI * M_PI * x * x * t2));
 }
 
 extern "C" MY_EXPORT int function_f(const gsl_vector *x, void *params, gsl_vector *f)
@@ -89,7 +89,7 @@ extern "C" MY_EXPORT int function_f(const gsl_vector *x, void *params, gsl_vecto
     size_t i;
     for (i = 0; i < n; i++) {
         double t = X[i];
-        double Yi = a * tau2 * t / (1 + 4 * M_SQRTPI * t * t * tau2);
+        double Yi = a * tau2 * t / (1 + 4 * M_PI * M_PI * t * t * tau2);
         gsl_vector_set(f, i, (Yi - Y[i]) / sigma[i]);
     }
 
@@ -111,7 +111,7 @@ extern "C" MY_EXPORT double function_d(const gsl_vector *x, void *params, gsl_ve
     double val = 0;
     for (i = 0; i < n; i++) {
         double t = X[i];
-        double dYi = ((a * tau2 * t / (1 + 4 * M_SQRTPI * t * t * tau2)) - Y[i]) / sigma[i];
+        double dYi = ((a * tau2 * t / (1 + 4 * M_PI * M_PI * t * t * tau2)) - Y[i]) / sigma[i];
         val += dYi * dYi;
     }
 
@@ -132,13 +132,13 @@ extern "C" MY_EXPORT int function_df(const gsl_vector *x, void *params, gsl_matr
     for (i = 0; i < n; i++) {
         /* Jacobian matrix J(i,j) = dfi / dxj,
            where fi = (Yi - Y[i])/sigma[i],
-           Yi = a*tau^2*t/(1 + 4*M_SQRTPI*t*t*tau^2)
+           Yi = a*tau^2*t/(1 + 4*PI^2*t*t*tau^2)
            and the xj are the parameters (a, b, c) */
 
         double t = X[i];
-        double r = tau * t / (1 + 4 * M_SQRTPI * tau2 * t * t) / sigma[i];
+        double r = tau * t / (1 + 4 * M_PI * M_PI * tau2 * t * t) / sigma[i];
         gsl_matrix_set(J, i, 0, tau * r);
-        gsl_matrix_set(J, i, 1, 2 * a * r * (1 - 4 * M_SQRTPI * tau2 * t * t));
+        gsl_matrix_set(J, i, 1, 2 * a * r / (1 + 4 * M_PI * M_PI * tau2 * t * t));
     }
     return GSL_SUCCESS;
 }

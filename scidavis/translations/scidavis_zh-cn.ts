@@ -547,7 +547,7 @@
     </message>
     <message>
         <source>ASCII Import Failed</source>
-        <translation>ASCII 导入失败</translation>
+        <translation type="vanished">ASCII 导入失败</translation>
     </message>
     <message>
         <source>Numeric data cannot be imported into non-numeric column &quot;%1&quot;.</source>
@@ -1308,7 +1308,7 @@ Are you sure you want to continue?</source>
     </message>
     <message>
         <source>&amp;Import ASCII...</source>
-        <translation>导入 ASCII (&amp;I)...</translation>
+        <translation type="vanished">导入 ASCII (&amp;I)...</translation>
     </message>
     <message>
         <source>&amp;Undo</source>
@@ -1421,7 +1421,7 @@ Are you sure you want to continue?</source>
     </message>
     <message>
         <source>E&amp;xport ASCII</source>
-        <translation>导出 ASCII (&amp;X）</translation>
+        <translation type="vanished">导出 ASCII (&amp;X）</translation>
     </message>
     <message>
         <source>&amp;Quit</source>
@@ -2739,6 +2739,78 @@ Are you sure you want to continue?</source>
 in file %2.</source>
         <translation type="unfinished"></translation>
     </message>
+    <message>
+        <source>Windows as &amp;tabs</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Fixed-width tabs with &amp;close button</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Reopen last project at &amp;startup</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>&amp;Clear list</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>To &amp;gnuplot script...</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>&amp;Open in gnuplot</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Export to gnuplot</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Select a 2D graph first.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Open in gnuplot</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>To &amp;pgfplots (.tex)...</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Export to pgfplots</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Text import failed</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>&amp;Import text / CSV...</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>E&amp;xport table to text / CSV</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>untitled</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Recent &amp;Data Files</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Recent data</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>File not found:</source>
+        <translation type="unfinished"></translation>
+    </message>
 </context>
 <context>
     <name>AsciiTableImportFilter</name>
@@ -3856,6 +3928,82 @@ The following special codes can be used:
         <source>Convert numerical columns to text columns when pasting non-numeric values</source>
         <translation type="unfinished"></translation>
     </message>
+    <message>
+        <source>Theme</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Light</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Dark</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Vertical lines (X axis)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Horizontal lines (Y axis)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Color</source>
+        <translation type="unfinished">颜色</translation>
+    </message>
+    <message>
+        <source>Line type</source>
+        <translation type="unfinished">线型</translation>
+    </message>
+    <message>
+        <source>Solid</source>
+        <translation type="unfinished">实心</translation>
+    </message>
+    <message>
+        <source>Dashed</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Dotted</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Dash-dotted</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Dash-dot-dotted</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Width</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Major grid</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Minor grid</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Grid</source>
+        <translation type="unfinished">栅格</translation>
+    </message>
+    <message>
+        <source>gnuplot executable (empty: search PATH)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Browse...</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>gnuplot executable</source>
+        <translation type="unfinished"></translation>
+    </message>
 </context>
 <context>
     <name>ControlTabs</name>
@@ -4053,7 +4201,7 @@ p, li { white-space: pre-wrap; }
         <translation>响应数据集 %1 不存在！</translation>
     </message>
     <message>
-        <source>The response dataset &apos;%1&apos; must be less then half the size of the signal dataset &apos;%2&apos;!</source>
+        <source>The response dataset &apos;%1&apos; must be less than half the size of the signal dataset &apos;%2&apos;!</source>
         <translation>响应数据集 &apos;%1 &apos;必须少于信号数据集 &apos;%2&apos; 的一半!</translation>
     </message>
     <message>
@@ -4062,7 +4210,7 @@ p, li { white-space: pre-wrap; }
     </message>
     <message>
         <source>Could not allocate memory, operation aborted!</source>
-        <translation>分配内存失败，操作终止！</translation>
+        <translation type="vanished">分配内存失败，操作终止！</translation>
     </message>
     <message>
         <source>Index</source>
@@ -4071,6 +4219,15 @@ p, li { white-space: pre-wrap; }
     <message>
         <source>Plot</source>
         <translation>绘图</translation>
+    </message>
+    <message>
+        <source>Could not allocate memory, operation aborted!
+</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Allocator returned: </source>
+        <translation type="unfinished"></translation>
     </message>
 </context>
 <context>
@@ -4093,7 +4250,7 @@ p, li { white-space: pre-wrap; }
     </message>
     <message>
         <source>Could not allocate memory, operation aborted!</source>
-        <translation>无法分配内存，操作中止！</translation>
+        <translation type="vanished">无法分配内存，操作中止！</translation>
     </message>
     <message>
         <source>Error in GSL forward FFT operation!</source>
@@ -4106,6 +4263,15 @@ p, li { white-space: pre-wrap; }
     <message>
         <source>Plot</source>
         <translation>绘图</translation>
+    </message>
+    <message>
+        <source>Could not allocate memory, operation aborted!
+</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Allocator returned: </source>
+        <translation type="unfinished"></translation>
     </message>
 </context>
 <context>
@@ -4627,6 +4793,15 @@ p, li { white-space: pre-wrap; }
         <source>s</source>
         <translation>s</translation>
     </message>
+    <message>
+        <source>Could not allocate memory, operation aborted!
+</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Allocator returned: </source>
+        <translation type="unfinished"></translation>
+    </message>
 </context>
 <context>
     <name>FFTDialog</name>
@@ -4791,6 +4966,23 @@ p, li { white-space: pre-wrap; }
     <message>
         <source>of</source>
         <translation>的</translation>
+    </message>
+    <message>
+        <source>Warning</source>
+        <translation type="unfinished">警告</translation>
+    </message>
+    <message>
+        <source>At least one of the axis is not numerical!</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Could not allocate memory, operation aborted!
+</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Allocator returned: </source>
+        <translation type="unfinished"></translation>
     </message>
 </context>
 <context>
@@ -5039,6 +5231,27 @@ p, li { white-space: pre-wrap; }
     </message>
     <message>
         <source>The column %1 has less points than the fitted data set. Please choose another column!</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>SciDAVis</source>
+        <translation type="unfinished">SciDAVis</translation>
+    </message>
+    <message>
+        <source>Could not allocate memory, operation aborted!
+</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Allocator returned: </source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Fit failed</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>An error occurred during fit!</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
@@ -5326,7 +5539,7 @@ p, li { white-space: pre-wrap; }
     </message>
     <message>
         <source>You can&apos;t define functions recursevely!</source>
-        <translation>你不能递归地定义函数！</translation>
+        <translation type="vanished">你不能递归地定义函数！</translation>
     </message>
     <message>
         <source>Fit with selected &amp;user function</source>
@@ -5391,6 +5604,10 @@ p, li { white-space: pre-wrap; }
     <message>
         <source>No data tables</source>
         <translation>没有数据表</translation>
+    </message>
+    <message>
+        <source>You can&apos;t define functions recursively!</source>
+        <translation type="unfinished"></translation>
     </message>
 </context>
 <context>
@@ -5941,12 +6158,44 @@ p, li { white-space: pre-wrap; }
         <source>Image quality</source>
         <translation>图片质量</translation>
     </message>
+    <message>
+        <source>Journal &amp;figure size (PDF / SVG)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>1 column - 85 mm</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>1.5 columns - 120 mm</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>2 columns - 175 mm</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Custom</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Width (mm)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Height from the window aspect</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Height (mm)</source>
+        <translation type="unfinished"></translation>
+    </message>
 </context>
 <context>
     <name>ImportASCIIDialog</name>
     <message>
         <source>Import ASCII File(s)</source>
-        <translation>导入 ASCII 文件</translation>
+        <translation type="vanished">导入 ASCII 文件</translation>
     </message>
     <message>
         <source>All files</source>
@@ -6167,6 +6416,10 @@ overlaping if the columns in the ASCII file don&apos;t
 have the same number of rows.</source>
         <comment>when translating this check the what&apos;s this functions and tool tips to place the &apos;
 &apos;s correctly</comment>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Import text / CSV file(s)</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
@@ -7403,6 +7656,14 @@ n 阶正则圆柱贝塞尔函数的第 s 个正零 x_s，J_n（x_s）= 0</transl
         <source>enter your text here</source>
         <translation>在这里输入你的文字</translation>
     </message>
+    <message>
+        <source>Export Error</source>
+        <translation type="unfinished">导出错误</translation>
+    </message>
+    <message>
+        <source>No layer</source>
+        <translation type="unfinished"></translation>
+    </message>
 </context>
 <context>
     <name>MultiPeakFit</name>
@@ -7577,6 +7838,17 @@ n 阶正则圆柱贝塞尔函数的第 s 个正零 x_s，J_n（x_s）= 0</transl
     </message>
 </context>
 <context>
+    <name>NumericDateTimeBaseFilter</name>
+    <message>
+        <source>NumericDateTimeBaseFilter: invalid unit, defaulting to years</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>NumericDateTimeBaseFilter: invalid offset, defaulting to zero</source>
+        <translation type="unfinished"></translation>
+    </message>
+</context>
+<context>
     <name>OpenProjectDialog</name>
     <message>
         <source>Open Project</source>
@@ -7637,6 +7909,10 @@ n 阶正则圆柱贝塞尔函数的第 s 个正零 x_s，J_n（x_s）= 0</transl
     <message>
         <source>New Folder</source>
         <translation>新建文件夹</translation>
+    </message>
+    <message>
+        <source>Codepage</source>
+        <translation type="unfinished"></translation>
     </message>
 </context>
 <context>
@@ -8721,6 +8997,98 @@ n 阶正则圆柱贝塞尔函数的第 s 个正零 x_s，J_n（x_s）= 0</transl
         <source>Magnitude</source>
         <translation>数量级</translation>
     </message>
+    <message>
+        <source>Vertical lines (X axis)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Horizontal lines (Y axis)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Line type</source>
+        <translation type="unfinished">线型</translation>
+    </message>
+    <message>
+        <source>Solid</source>
+        <translation type="unfinished">实心</translation>
+    </message>
+    <message>
+        <source>Dashed</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Dotted</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Dash-dotted</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Dash-dot-dotted</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Major grid</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Minor grid</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Grid</source>
+        <translation type="unfinished">栅格</translation>
+    </message>
+    <message>
+        <source>From</source>
+        <translation type="unfinished">从</translation>
+    </message>
+    <message>
+        <source>To</source>
+        <translation type="unfinished">到</translation>
+    </message>
+    <message>
+        <source>Major ticks</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Minor ticks</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>None</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Out</source>
+        <translation type="unfinished">外</translation>
+    </message>
+    <message>
+        <source>Both</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>In</source>
+        <translation type="unfinished">内</translation>
+    </message>
+    <message>
+        <source>Ticks and lines</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Major tick length</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Minor tick length</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Axis line width</source>
+        <translation type="unfinished"></translation>
+    </message>
 </context>
 <context>
     <name>PlotWizard</name>
@@ -9264,6 +9632,35 @@ Released</source>
     <message>
         <source>No such object</source>
         <translation type="obsolete">没有此对象</translation>
+    </message>
+    <message>
+        <source>%1: set values for multiple cells</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>The layer has no curves to export.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Export to gnuplot</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Export Error</source>
+        <translation type="unfinished">导出错误</translation>
+    </message>
+    <message>
+        <source>gnuplot not found</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>gnuplot was not found in PATH.
+Set its location in Edit &gt; Preferences &gt; General &gt; Application &gt; gnuplot.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Export to pgfplots</source>
+        <translation type="unfinished"></translation>
     </message>
 </context>
 <context>
@@ -10927,6 +11324,10 @@ floating point values
     <message>
         <source>Table</source>
         <translation>表格</translation>
+    </message>
+    <message>
+        <source>Paste transposed</source>
+        <translation type="unfinished"></translation>
     </message>
 </context>
 </TS>

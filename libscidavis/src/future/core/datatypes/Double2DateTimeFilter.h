@@ -55,6 +55,8 @@ public:
     {
         if (!d_inputs.value(0))
             return QDateTime();
+        if (d_inputs.value(0)->isInvalid(row)) // an empty cell has no date
+            return QDateTime();
         double input_value = d_inputs.value(0)->valueAt(row);
         return makeDateTime(input_value);
     }

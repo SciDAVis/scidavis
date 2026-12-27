@@ -30,6 +30,7 @@
 #define FILTERDIALOG_H
 
 #include <QDialog>
+#include <QPointer>
 
 class QPushButton;
 class QLineEdit;
@@ -60,7 +61,7 @@ public slots:
     void filter();
 
 private:
-    Graph *graph;
+    QPointer<Graph> graph;
     int filter_type;
 };
 

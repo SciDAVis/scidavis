@@ -1,0 +1,19 @@
+{
+  "id": "fitlab",
+  "name": "Fit workbench",
+  "version": "1.1.0",
+  "scidavis": "3.5",
+  "author": "SciDAVis project",
+  "license": "GPL-2.0-or-later",
+  "module": "fitlab_plugin",
+  "description": "Fit on one screen: several data sets with shared parameters, residuals, confidence and prediction bands, LaTeX table",
+  "actions": [
+    {
+      "id": "open",
+      "menu": "analysis",
+      "call": "show",
+      "text": "Fit workbench...",
+      "tooltip": "Fit on one screen: several data sets with shared parameters, residuals, confidence and prediction bands, LaTeX table"
+    }
+  ]
+}

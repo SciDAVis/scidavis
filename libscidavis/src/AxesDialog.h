@@ -30,6 +30,7 @@
 #define AXESDIALOG_H
 
 #include <QDialog>
+#include <QPointer>
 #include <QLabel>
 #include <QList>
 #include <QVector>
@@ -50,7 +51,7 @@ class QRadioButton;
 class QSpinBox;
 class QTabWidget;
 class QWidget;
-class QStringList;
+#include <QStringList>
 class ColorButton;
 class TextFormatButtons;
 
@@ -90,6 +91,7 @@ protected:
     QPushButton *buttonOk;
     QPushButton *buttonCancel;
     QTabWidget generalDialog;
+    int d_shown_majors = -1; //!< the number of major ticks as shown
     QWidget *scalesPage;
     QLineEdit *boxEnd;
     QLineEdit *boxStart;
@@ -194,6 +196,17 @@ private slots:
 protected:
     void showAxis(int, Graph::AxisType, const QString &, bool, int, int, bool, const QColor &, int, int, int,
                   int, const QString &, const QColor &);
+    void applyAxis();
+    bool hasDates(int axis) const;
+    QString limitText(int axis, double value) const;
+    bool readLimit(int axis, QLineEdit *box, const QString &shown, double shownValue,
+                   const QString &title, double *value);
+
+    //! What updateScale() has shown: a limit or a step that is not changed keeps all its digits.
+    QString d_shown_start, d_shown_end, d_shown_step;
+    double d_start = 0, d_end = 0, d_step = 0;
+    int d_shown_unit = -1;
+    Graph::AxisType d_shown_type = Graph::AxisType::Numeric;
 
     QStringList tickLabelsOn, formatInfo;
     QStringList tablesList;
@@ -203,7 +216,7 @@ protected:
     bool xAxisOn, yAxisOn, topAxisOn, rightAxisOn;
     int xBottomLabelsRotation, xTopLabelsRotation;
 
-    Graph *d_graph;
+    QPointer<Graph> d_graph;
     //! Last selected tab
     QWidget *lastPage;
 };

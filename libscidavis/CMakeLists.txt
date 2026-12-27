@@ -10,6 +10,15 @@ set( HEADERS
   "src/PlotDialog.h"
   "src/Plot3DDialog.h"
   "src/PlotWizard.h"
+  "src/PluginManager.h"
+  "src/CommandPalette.h"
+  "src/ImportPreviewDialog.h"
+  "src/WelcomePage.h"
+  "src/FindBar.h"
+  "src/Notebook.h"
+  "src/MessageBoxLook.h"
+  "src/Journal.h"
+  "src/PlotPropertyPanel.h"
   "src/ExportDialog.h"
   "src/AxesDialog.h"
   "src/PolynomFitDialog.h"
@@ -65,6 +74,11 @@ set( HEADERS
   "src/ScriptingEnv.h"
   "src/Script.h"
   "src/ScriptEdit.h"
+  "src/CodeEdit.h"
+  "src/ScriptHighlighter.h"
+  "src/SvgIcon.h"
+  "src/RegexUtil.h"
+  "src/CrashHandler.h"
   "src/FunctionCurve.h"
   "src/Fit.h"
   "src/MultiPeakFit.h"
@@ -163,6 +177,8 @@ set( HEADERS
 ###################### SOURCES ##############################################
 set( SRCS
   "src/ApplicationWindow.cpp"
+  "src/SvgIcon.cpp"
+  "src/CrashHandler.cpp"
   "src/IconLoader.cpp"
   "src/Graph.cpp"
   "src/Graph3D.cpp"
@@ -171,6 +187,15 @@ set( SRCS
   "src/PlotDialog.cpp"
   "src/Plot3DDialog.cpp"
   "src/PlotWizard.cpp"
+  "src/PluginManager.cpp"
+  "src/CommandPalette.cpp"
+  "src/ImportPreviewDialog.cpp"
+  "src/WelcomePage.cpp"
+  "src/FindBar.cpp"
+  "src/Notebook.cpp"
+  "src/MessageBoxLook.cpp"
+  "src/Journal.cpp"
+  "src/PlotPropertyPanel.cpp"
   "src/ExportDialog.cpp"
   "src/AxesDialog.cpp"
   "src/PolynomFitDialog.cpp"
@@ -222,6 +247,11 @@ set( SRCS
   "src/FindDialog.cpp"
   "src/TextFormatButtons.cpp"
   "src/ScriptEdit.cpp"
+  "src/CodeEdit.cpp"
+  "src/ScriptHighlighter.cpp"
+  "src/CurveExport.cpp"
+  "src/GnuplotExport.cpp"
+  "src/PgfplotsExport.cpp"
   "src/ImportASCIIDialog.cpp"
   "src/ImageExportDialog.cpp"
   "src/ScaleDraw.cpp"
@@ -260,6 +290,7 @@ set( SRCS
   "src/ExtensibleFileDialog.cpp"
   "src/OpenProjectDialog.cpp"
   "src/Grid.cpp"
+  "src/TeXTextEngine.cpp"
   "src/globals.cpp"
   "src/DataPointPicker.cpp"
   "src/TeXTableSettings.cpp"
@@ -361,23 +392,39 @@ target_link_libraries( libscidavis
   OpenGL::GLU
   ${MUPARSER_LIB}
   minigzip
-  Qt5::Core
-  Qt5::Gui
-  Qt5::PrintSupport
-  Qt5::OpenGL
-  Qt5::Svg
-  m
+  microtex
+  Qt6::Core
+  Qt6::Gui
+  Qt6::Widgets
+  Qt6::PrintSupport
+  Qt6::OpenGLWidgets
+  Qt6::Svg
+  Qt6::Xml
   )
+if( NOT MSVC )
+  target_link_libraries( libscidavis m )
+endif()
 
 target_include_directories( libscidavis PUBLIC ${MUPARSER_INCLUDE_DIR} )
-
-if( NOT BUILD_QWT )
-  target_include_directories( libscidavis PUBLIC ${QWT_INCLUDE_DIR} )
-  target_link_libraries( libscidavis ${QWT_LIBRARY} )
+# Qt 6 defines _UNICODE on Windows, which would make muParser use wchar_t strings; the muParser
+# library we link against uses plain char strings.
+if( MSVC )
+  target_compile_options( libscidavis PUBLIC /U_UNICODE )
 else()
-  target_include_directories( libscidavis PUBLIC
-    "${CMAKE_SOURCE_DIR}/3rdparty/qwt5-qt5/src" )
-  target_link_libraries( libscidavis qwt5-qt5 )
+  target_compile_options( libscidavis PUBLIC -U_UNICODE )
+endif()
+
+# Qwt 6 (system package, Qt 6): the include path and the library come with the imported target
+target_link_libraries( libscidavis Qwt::Qwt )
+
+# QScintilla (the code editor of notes): MSYS2 package mingw-w64-ucrt-x86_64-qscintilla-qt6
+find_library( QSCINTILLA_LIBRARY NAMES qscintilla2_qt6 REQUIRED )
+find_path( QSCINTILLA_INCLUDE_DIR NAMES Qsci/qsciscintilla.h PATH_SUFFIXES qt6 REQUIRED )
+target_include_directories( libscidavis PUBLIC ${QSCINTILLA_INCLUDE_DIR} )
+target_link_libraries( libscidavis ${QSCINTILLA_LIBRARY} )
+if( WIN32 )
+  # without the import attribute connect( &QsciScintilla::signal ) finds no signal of the DLL
+  target_compile_definitions( libscidavis PUBLIC QSCINTILLA_DLL )
 endif()
 
 if( NOT BUILD_QWTPLOT3D )
@@ -464,8 +511,8 @@ if( SCRIPTING_PYTHON )
   endif()
 endif()
 
-if( SEARCH_FOR_UPDATE OR DOWNLOAD_LINKS )
-  target_link_libraries( libscidavis Qt5::Network )
+if( SEARCH_FOR_UPDATES OR DOWNLOAD_LINKS )
+  target_link_libraries( libscidavis Qt6::Network )
 endif()
 
 target_include_directories( libscidavis PUBLIC
@@ -545,6 +592,7 @@ if( SCRIPTING_PYTHON )
     ${scidavis_SIP_OUTPUT_DIR}/sipscidavisQList0101Folder.cpp
     ${scidavis_SIP_OUTPUT_DIR}/sipscidavisQList0101MyWidget.cpp
     ${scidavis_SIP_OUTPUT_DIR}/sipscidavisQList0101QwtPlotCurve.cpp
+    ${scidavis_SIP_OUTPUT_DIR}/sipscidavisQVector2400.cpp
     )
 
   set_source_files_properties(
@@ -554,7 +602,7 @@ if( SCRIPTING_PYTHON )
     )
 
   if( SIP_VERSION VERSION_GREATER_EQUAL 5 )
-    get_target_property(_qmake_executable Qt5::qmake IMPORTED_LOCATION)
+    get_target_property(_qmake_executable Qt6::qmake IMPORTED_LOCATION)
     add_custom_command(
       OUTPUT ${scidavis_PyQt_HDR} ${scidavis_PyQt_SRC} ${scidavis_SIP_HDR}
       COMMAND ${SIP_EXECUTABLE} --no-make --qmake=${_qmake_executable}

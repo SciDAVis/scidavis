@@ -26,12 +26,18 @@
  *   Boston, MA  02110-1301  USA                                           *
  *                                                                         *
  ***************************************************************************/
+#include "SvgIcon.h"
 #include "ConfigDialog.h"
 #include "ApplicationWindow.h"
 #include "MultiLayer.h"
 #include "Graph.h"
 #include "Matrix.h"
+#include "GnuplotExport.h"
+#include <QLineEdit>
+#include <QFileDialog>
 #include "ColorButton.h"
+#include "ScriptEdit.h"
+#include "CodeEdit.h"
 
 #include <QLocale>
 #include <QPushButton>
@@ -39,16 +45,17 @@
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QFont>
-#include <QFontDialog>
+#include "SavedFont.h"
 #include <QColorDialog>
 #include <QTabWidget>
 #include <QStackedWidget>
 #include <QWidget>
 #include <QComboBox>
 #include <QSpinBox>
+#include <QDoubleSpinBox>
 #include <QRadioButton>
 #include <QStyleFactory>
-#include <QRegExp>
+#include <QRegularExpression>
 #include <QMessageBox>
 #include <QTranslator>
 #include <QApplication>
@@ -75,9 +82,6 @@ ConfigDialog::ConfigDialog(QWidget *parent, Qt::WindowFlags fl) : QDialog(parent
     legendFont = app->plotLegendFont;
     titleFont = app->plotTitleFont;
 
-    QPalette pal;
-    pal.setColor(QPalette::Window, app->palette().color(QPalette::Window));
-
     // create the GUI
     generalDialog = new QStackedWidget();
     itemsList = new QListWidget();
@@ -103,8 +107,7 @@ ConfigDialog::ConfigDialog(QWidget *parent, Qt::WindowFlags fl) : QDialog(parent
     fnt.setBold(true);
     lblPageHeader->setFont(fnt);
 
-    lblPageHeader->setPalette(pal);
-    lblPageHeader->setAutoFillBackground(true);
+    // the header takes the colours of the theme (a hand-made palette was white on the dark theme)
 
     rightLayout->setSpacing(10);
     rightLayout->addWidget(lblPageHeader);
@@ -112,7 +115,7 @@ ConfigDialog::ConfigDialog(QWidget *parent, Qt::WindowFlags fl) : QDialog(parent
 
     QHBoxLayout *topLayout = new QHBoxLayout();
     topLayout->setSpacing(5);
-    topLayout->setMargin(5);
+    topLayout->setContentsMargins(5, 5, 5, 5);
     topLayout->addWidget(itemsList);
     topLayout->addLayout(rightLayout);
 
@@ -305,7 +308,12 @@ void ConfigDialog::initPlotsPage()
     boxMargin->setValue(app->defaultPlotMargin);
     optionsLayout->addWidget(boxMargin, 6, 1);
 
-    optionsLayout->setRowStretch(7, 1);
+    optionsLayout->addWidget(new QLabel(tr("Plot background color")), 7, 0);
+    btnCanvasBackground = new ColorButton();
+    btnCanvasBackground->setColor(app->canvasBackgroundDef);
+    optionsLayout->addWidget(btnCanvasBackground, 7, 1);
+
+    optionsLayout->setRowStretch(8, 1);
 
     boxResize = new QCheckBox();
     boxResize->setChecked(!app->autoResizeLayers);
@@ -354,6 +362,46 @@ void ConfigDialog::initPlotsPage()
     ticksLayout->setRowStretch(4, 1);
 
     plotsTabWidget->addTab(plotTicks, QString());
+
+    // Grid tab: like pgfplots, major and minor lines with their own colour, dash pattern, width
+    plotGrid = new QWidget();
+    QVBoxLayout *gridPageLayout = new QVBoxLayout(plotGrid);
+    auto makeGridGroup = [&](const QString &title, bool major, QCheckBox *&cx, QCheckBox *&cy,
+                             ColorButton *&col, QComboBox *&sty, QDoubleSpinBox *&wid) {
+        const auto &gd = app->gridDef;
+        QGroupBox *box = new QGroupBox(title);
+        QGridLayout *gl = new QGridLayout(box);
+        cx = new QCheckBox(tr("Vertical lines (X axis)"));
+        cx->setChecked(major ? gd.majX : gd.minX);
+        cy = new QCheckBox(tr("Horizontal lines (Y axis)"));
+        cy->setChecked(major ? gd.majY : gd.minY);
+        gl->addWidget(cx, 0, 0, 1, 2);
+        gl->addWidget(cy, 1, 0, 1, 2);
+        gl->addWidget(new QLabel(tr("Color")), 2, 0);
+        col = new ColorButton();
+        col->setColor(major ? gd.majColor : gd.minColor);
+        gl->addWidget(col, 2, 1);
+        gl->addWidget(new QLabel(tr("Line type")), 3, 0);
+        sty = new QComboBox();
+        sty->addItems({ tr("Solid"), tr("Dashed"), tr("Dotted"), tr("Dash-dotted"),
+                        tr("Dash-dot-dotted") });
+        sty->setCurrentIndex((major ? gd.majStyle : gd.minStyle) - 1);
+        gl->addWidget(sty, 3, 1);
+        gl->addWidget(new QLabel(tr("Width")), 4, 0);
+        wid = new QDoubleSpinBox();
+        wid->setRange(0.1, 10);
+        wid->setSingleStep(0.1);
+        wid->setValue(major ? gd.majWidth : gd.minWidth);
+        gl->addWidget(wid, 4, 1);
+        gl->setColumnStretch(1, 1);
+        gridPageLayout->addWidget(box);
+    };
+    makeGridGroup(tr("Major grid"), true, gridMajX, gridMajY, gridMajColor, gridMajStyle,
+                  gridMajWidth);
+    makeGridGroup(tr("Minor grid"), false, gridMinX, gridMinY, gridMinColor, gridMinStyle,
+                  gridMinWidth);
+    gridPageLayout->addStretch(1);
+    plotsTabWidget->addTab(plotGrid, QString());
 
     plotFonts = new QWidget();
     QVBoxLayout *plotFontsLayout = new QVBoxLayout(plotFonts);
@@ -562,7 +610,60 @@ void ConfigDialog::initAppPage()
     topBoxLayout->addWidget(boxSearchUpdates, 6, 0, 1, 2);
 #endif
 
-    topBoxLayout->setRowStretch(7, 1);
+    lblTheme = new QLabel();
+    topBoxLayout->addWidget(lblTheme, 7, 0);
+    boxTheme = new QComboBox();
+    boxTheme->addItems(QStringList() << QString() << QString());
+    boxTheme->setCurrentIndex(app->appTheme);
+    topBoxLayout->addWidget(boxTheme, 7, 1);
+
+    // gnuplot executable (empty = look it up in PATH)
+    topBoxLayout->addWidget(new QLabel(tr("gnuplot executable (empty: search PATH)")), 8, 0);
+    {
+        QHBoxLayout *gl = new QHBoxLayout();
+        edGnuplot = new QLineEdit();
+        auto &st = ApplicationWindow::getSettings();
+        st.beginGroup("/Gnuplot");
+        edGnuplot->setText(st.value("/Path").toString());
+        st.endGroup();
+        edGnuplot->setPlaceholderText(GnuplotExport::findGnuplot());
+        QPushButton *browse = new QPushButton(tr("Browse..."));
+        connect(browse, &QPushButton::clicked, this, [this] {
+            const QString f = QFileDialog::getOpenFileName(this, tr("gnuplot executable"),
+                                                           edGnuplot->text(), "gnuplot.exe (gnuplot*)");
+            if (!f.isEmpty())
+                edGnuplot->setText(f);
+        });
+        gl->addWidget(edGnuplot, 1);
+        gl->addWidget(browse);
+        topBoxLayout->addLayout(gl, 8, 1);
+    }
+    // how the document windows are shown (these were check boxes in the Windows menu)
+    boxTabbedWindows = new QCheckBox(tr("Show windows as tabs"));
+    boxTabbedWindows->setChecked(app->tabbedWindows);
+    topBoxLayout->addWidget(boxTabbedWindows, 9, 0, 1, 2);
+    boxFixedTabs = new QCheckBox(tr("Equal-width tabs with a close button"));
+    boxFixedTabs->setChecked(app->fixedWidthTabs);
+    boxFixedTabs->setEnabled(app->tabbedWindows);
+    connect(boxTabbedWindows, &QCheckBox::toggled, boxFixedTabs, &QWidget::setEnabled);
+    topBoxLayout->addWidget(boxFixedTabs, 10, 0, 1, 2);
+    boxTabsOnTop = new QCheckBox(tr("Tabs above the windows (instead of below)"));
+    boxTabsOnTop->setChecked(app->tabsOnTop);
+    boxTabsOnTop->setEnabled(app->tabbedWindows);
+    connect(boxTabbedWindows, &QCheckBox::toggled, boxTabsOnTop, &QWidget::setEnabled);
+    topBoxLayout->addWidget(boxTabsOnTop, 11, 0, 1, 2);
+    lblScriptFont = new QLabel(tr("Script editor font (notes, formulas)"));
+    topBoxLayout->addWidget(lblScriptFont, 12, 0);
+    scriptFont = CodeEdit::editorFont();
+    scriptFontBtn = new QPushButton(scriptFont.family() + ", " + QString::number(scriptFont.pointSize()));
+    scriptFontBtn->setFont(scriptFont);
+    connect(scriptFontBtn, SIGNAL(clicked()), this, SLOT(pickScriptFont()));
+    topBoxLayout->addWidget(scriptFontBtn, 12, 1);
+    boxCommandPalette = new QCheckBox(tr("Command search at the top of the window (Ctrl+Shift+P)"));
+    boxCommandPalette->setObjectName("boxCommandPalette");
+    boxCommandPalette->setChecked(ApplicationWindow::commandPaletteEnabled());
+    topBoxLayout->addWidget(boxCommandPalette, 13, 0, 1, 2);
+    topBoxLayout->setRowStretch(14, 1);
 
     appTabWidget->addTab(application, QString());
 
@@ -822,22 +923,18 @@ void ConfigDialog::languageChange()
     itemsList->addItem(tr("3D Plots"));
     itemsList->addItem(tr("Fitting"));
     itemsList->setCurrentRow(0);
-    itemsList->item(0)->setIcon(QIcon(QPixmap(":/general.xpm")));
-    itemsList->item(1)->setIcon(QIcon(QPixmap(":/configTable.xpm")));
-    itemsList->item(2)->setIcon(QIcon(QPixmap(":/config_curves.xpm")));
-    itemsList->item(3)->setIcon(QIcon(QPixmap(":/3dplots.xpm")));
-    itemsList->item(4)->setIcon(QIcon(QPixmap(":/fit.xpm")));
+    itemsList->item(0)->setIcon(themeIcon("general", ":/general.xpm"));
+    itemsList->item(1)->setIcon(themeIcon("configTable", ":/configTable.xpm"));
+    itemsList->item(2)->setIcon(themeIcon("config_curves", ":/config_curves.xpm"));
+    itemsList->item(3)->setIcon(themeIcon("3dplots", ":/3dplots.xpm"));
+    itemsList->item(4)->setIcon(themeIcon("fit", ":/fit.xpm"));
     itemsList->setIconSize(QSize(32, 32));
     // calculate a sensible width for the items list
     // (default QListWidget size is 256 which looks too big)
     QFontMetrics fm(itemsList->font());
     int width = 32, i;
     for (i = 0; i < itemsList->count(); i++) {
-#if QT_VERSION < QT_VERSION_CHECK(5, 11, 0)
-        auto newWidth = fm.width(itemsList->item(i)->text());
-#else
         auto newWidth = fm.horizontalAdvance(itemsList->item(i)->text());
-#endif
         if (newWidth > width)
             width = newWidth;
     }
@@ -849,6 +946,7 @@ void ConfigDialog::languageChange()
     plotsTabWidget->setTabText(plotsTabWidget->indexOf(plotOptions), tr("Options"));
     plotsTabWidget->setTabText(plotsTabWidget->indexOf(curves), tr("Curves"));
     plotsTabWidget->setTabText(plotsTabWidget->indexOf(plotTicks), tr("Ticks"));
+    plotsTabWidget->setTabText(plotsTabWidget->indexOf(plotGrid), tr("Grid"));
     plotsTabWidget->setTabText(plotsTabWidget->indexOf(plotFonts), tr("Fonts"));
 
     boxResize->setText(tr("Do not &resize layers when window size changes"));
@@ -916,6 +1014,9 @@ void ConfigDialog::languageChange()
 
     lblLanguage->setText(tr("Language"));
     lblStyle->setText(tr("Style"));
+    lblTheme->setText(tr("Theme"));
+    boxTheme->setItemText(0, tr("Light"));
+    boxTheme->setItemText(1, tr("Dark"));
     lblFonts->setText(tr("Main Font"));
     fontsBtn->setText(tr("Choose &font"));
     lblWorkspace->setText(tr("Workspace"));
@@ -991,16 +1092,16 @@ void ConfigDialog::languageChange()
     lblSymbSize->setText(tr("Symbol size"));
 
     boxCurveStyle->clear();
-    boxCurveStyle->addItem(QPixmap(":/lPlot.xpm"), tr(" Line"));
-    boxCurveStyle->addItem(QPixmap(":/pPlot.xpm"), tr(" Scatter"));
-    boxCurveStyle->addItem(QPixmap(":/lpPlot.xpm"), tr(" Line + Symbol"));
-    boxCurveStyle->addItem(QPixmap(":/dropLines.xpm"), tr(" Vertical drop lines"));
-    boxCurveStyle->addItem(QPixmap(":/spline.xpm"), tr(" Spline"));
-    boxCurveStyle->addItem(QPixmap(":/vert_steps.xpm"), tr(" Vertical steps"));
-    boxCurveStyle->addItem(QPixmap(":/hor_steps.xpm"), tr(" Horizontal steps"));
-    boxCurveStyle->addItem(QPixmap(":/area.xpm"), tr(" Area"));
-    boxCurveStyle->addItem(QPixmap(":/vertBars.xpm"), tr(" Vertical Bars"));
-    boxCurveStyle->addItem(QPixmap(":/hBars.xpm"), tr(" Horizontal Bars"));
+    boxCurveStyle->addItem(themeIcon("lPlot", ":/lPlot.xpm"), tr(" Line"));
+    boxCurveStyle->addItem(themeIcon("pPlot", ":/pPlot.xpm"), tr(" Scatter"));
+    boxCurveStyle->addItem(themeIcon("lpPlot", ":/lpPlot.xpm"), tr(" Line + Symbol"));
+    boxCurveStyle->addItem(themeIcon("dropLines", ":/dropLines.xpm"), tr(" Vertical drop lines"));
+    boxCurveStyle->addItem(themeIcon("spline", ":/spline.xpm"), tr(" Spline"));
+    boxCurveStyle->addItem(themeIcon("vert_steps", ":/vert_steps.xpm"), tr(" Vertical steps"));
+    boxCurveStyle->addItem(themeIcon("hor_steps", ":/hor_steps.xpm"), tr(" Horizontal steps"));
+    boxCurveStyle->addItem(themeIcon("area", ":/area.xpm"), tr(" Area"));
+    boxCurveStyle->addItem(themeIcon("vertBars", ":/vertBars.xpm"), tr(" Vertical Bars"));
+    boxCurveStyle->addItem(themeIcon("hBars", ":/hBars.xpm"), tr(" Horizontal Bars"));
 
     int style = app->defaultCurveStyle;
     if (style == Graph::Line)
@@ -1083,7 +1184,7 @@ void ConfigDialog::apply()
     sep.replace(tr("SPACE"), " ");
     sep.replace("\\s", " ");
 
-    if (sep.contains(QRegExp("[0-9.eE+-]")) != 0) {
+    if (sep.contains(QRegularExpression("[0-9.eE+-]")) != 0) {
         QMessageBox::warning(
                 0, tr("Import options error"),
                 tr("The separator must not contain the following characters: 0-9eE.+-"));
@@ -1098,6 +1199,7 @@ void ConfigDialog::apply()
     app->allAxesOn = boxAllAxes->isChecked();
     app->canvasFrameOn = boxFrame->isChecked();
     app->canvasFrameWidth = boxFrameWidth->value();
+    app->canvasBackgroundDef = btnCanvasBackground->color();
     app->drawBackbones = boxBackbones->isChecked();
     app->axesLineWidth = boxLineWidth->value();
     app->defaultPlotMargin = boxMargin->value();
@@ -1108,6 +1210,17 @@ void ConfigDialog::apply()
     app->defaultCurveLineWidth = boxCurveLineWidth->value();
     app->defaultSymbolSize = 2 * boxSymbolSize->value() + 1;
     // 2D plots page: ticks tab
+    // 2D plots page: grid tab
+    app->gridDef.majX = gridMajX->isChecked();
+    app->gridDef.majY = gridMajY->isChecked();
+    app->gridDef.minX = gridMinX->isChecked();
+    app->gridDef.minY = gridMinY->isChecked();
+    app->gridDef.majColor = gridMajColor->color();
+    app->gridDef.minColor = gridMinColor->color();
+    app->gridDef.majStyle = gridMajStyle->currentIndex() + 1;
+    app->gridDef.minStyle = gridMinStyle->currentIndex() + 1;
+    app->gridDef.majWidth = gridMajWidth->value();
+    app->gridDef.minWidth = gridMinWidth->value();
     app->majTicksLength = boxMajTicksLength->value();
     app->minTicksLength = boxMinTicksLength->value();
     app->majTicksStyle = boxMajTicks->currentIndex();
@@ -1129,13 +1242,35 @@ void ConfigDialog::apply()
     }
     // general page: application tab
     app->changeAppFont(appFont);
+    CodeEdit::setEditorFont(scriptFont);
     setFont(appFont);
+    app->appTheme = boxTheme->currentIndex();
     app->changeAppStyle(boxStyle->currentText());
+    app->applyTheme();
+    buttonBackground->setColor(app->tableBkgdColor);
+    buttonText->setColor(app->tableTextColor);
+    buttonHeader->setColor(app->tableHeaderColor);
 #ifdef SEARCH_FOR_UPDATES
     app->autoSearchUpdates = boxSearchUpdates->isChecked();
 #endif
     app->setSaveSettings(boxSave->isChecked(), boxMinutes->value());
+    app->setCommandPaletteEnabled(boxCommandPalette->isChecked());
+    if (app->fixedWidthTabs != boxFixedTabs->isChecked()) {
+        app->fixedWidthTabs = boxFixedTabs->isChecked();
+        app->applyTabBarStyle();
+    }
+    if (app->tabbedWindows != boxTabbedWindows->isChecked()
+        || app->tabsOnTop != boxTabsOnTop->isChecked()) {
+        app->tabsOnTop = boxTabsOnTop->isChecked();
+        app->applyTabbedWindows(boxTabbedWindows->isChecked());
+    }
     app->defaultScriptingLang = boxScriptingLanguage->currentText();
+    {
+        auto &st = ApplicationWindow::getSettings();
+        st.beginGroup("/Gnuplot");
+        st.setValue("/Path", edGnuplot->text().trimmed());
+        st.endGroup();
+    }
 
     app->undoLimit = boxUndoLimit->value(); // FIXME: can apply only after restart
 
@@ -1178,8 +1313,10 @@ void ConfigDialog::apply()
     app->updateConfirmOptions(boxTables->isChecked(), boxMatrices->isChecked(),
                               boxPlots2D->isChecked(), boxPlots3D->isChecked(),
                               boxNotes->isChecked());
-    // general page: colors tab
+    // general page: colors tab (keep dark theme workspace background intact when Dark theme is active)
     app->setAppColors(btnWorkspace->color(), btnPanels->color(), btnPanelsText->color());
+    if (app->appTheme == 1)
+        app->applyTheme();
     // 3D plots page
     app->plot3DColors = plot3DColors;
     app->showPlot3DLegend = boxShowLegend->isChecked();
@@ -1210,11 +1347,7 @@ void ConfigDialog::apply()
     QFontMetrics fm(itemsList->font());
     int width = 32, i;
     for (i = 0; i < itemsList->count(); i++) {
-#if QT_VERSION < QT_VERSION_CHECK(5, 11, 0)
-        auto newWidth = fm.width(itemsList->item(i)->text());
-#else
         auto newWidth = fm.horizontalAdvance(itemsList->item(i)->text());
-#endif
         if (newWidth > width)
             width = newWidth;
     }
@@ -1299,7 +1432,7 @@ void ConfigDialog::pickHeaderColor()
 void ConfigDialog::pickTextFont()
 {
     bool ok;
-    QFont font = QFontDialog::getFont(&ok, textFont, this);
+    QFont font = askFont(&ok, textFont, this);
     if (ok) {
         textFont = font;
     } else {
@@ -1310,7 +1443,7 @@ void ConfigDialog::pickTextFont()
 void ConfigDialog::pickHeaderFont()
 {
     bool ok;
-    QFont font = QFontDialog::getFont(&ok, headerFont, this);
+    QFont font = askFont(&ok, headerFont, this);
     if (ok) {
         headerFont = font;
     } else {
@@ -1321,7 +1454,7 @@ void ConfigDialog::pickHeaderFont()
 void ConfigDialog::pickLegendFont()
 {
     bool ok;
-    QFont font = QFontDialog::getFont(&ok, legendFont, this);
+    QFont font = askFont(&ok, legendFont, this);
     if (ok) {
         legendFont = font;
     } else {
@@ -1332,7 +1465,7 @@ void ConfigDialog::pickLegendFont()
 void ConfigDialog::pickAxesFont()
 {
     bool ok;
-    QFont font = QFontDialog::getFont(&ok, axesFont, this);
+    QFont font = askFont(&ok, axesFont, this);
     if (ok) {
         axesFont = font;
     } else {
@@ -1343,7 +1476,7 @@ void ConfigDialog::pickAxesFont()
 void ConfigDialog::pickNumbersFont()
 {
     bool ok;
-    QFont font = QFontDialog::getFont(&ok, numbersFont, this);
+    QFont font = askFont(&ok, numbersFont, this);
     if (ok) {
         numbersFont = font;
     } else {
@@ -1354,7 +1487,7 @@ void ConfigDialog::pickNumbersFont()
 void ConfigDialog::pickTitleFont()
 {
     bool ok;
-    QFont font = QFontDialog::getFont(&ok, titleFont, this);
+    QFont font = askFont(&ok, titleFont, this);
     if (ok)
         titleFont = font;
     else
@@ -1364,12 +1497,23 @@ void ConfigDialog::pickTitleFont()
 void ConfigDialog::pickApplicationFont()
 {
     bool ok;
-    QFont font = QFontDialog::getFont(&ok, appFont, this);
+    QFont font = askFont(&ok, appFont, this);
     if (ok)
         appFont = font;
     else
         return;
     fontsBtn->setFont(appFont);
+}
+
+void ConfigDialog::pickScriptFont()
+{
+    bool ok;
+    QFont font = askFont(&ok, scriptFont, this);
+    if (!ok)
+        return;
+    scriptFont = font;
+    scriptFontBtn->setFont(scriptFont);
+    scriptFontBtn->setText(scriptFont.family() + ", " + QString::number(scriptFont.pointSize()));
 }
 
 void ConfigDialog::pickPanelsTextColor()
@@ -1474,7 +1618,7 @@ void ConfigDialog::pick3DLabelsColor()
 void ConfigDialog::pick3DTitleFont()
 {
     bool ok;
-    QFont font = QFontDialog::getFont(&ok, plot3DTitleFont, this);
+    QFont font = askFont(&ok, plot3DTitleFont, this);
     if (ok)
         plot3DTitleFont = font;
     else
@@ -1484,7 +1628,7 @@ void ConfigDialog::pick3DTitleFont()
 void ConfigDialog::pick3DNumbersFont()
 {
     bool ok;
-    QFont font = QFontDialog::getFont(&ok, plot3DNumbersFont, this);
+    QFont font = askFont(&ok, plot3DNumbersFont, this);
     if (ok)
         plot3DNumbersFont = font;
     else
@@ -1494,7 +1638,7 @@ void ConfigDialog::pick3DNumbersFont()
 void ConfigDialog::pick3DAxesFont()
 {
     bool ok;
-    QFont font = QFontDialog::getFont(&ok, plot3DAxesFont, this);
+    QFont font = askFont(&ok, plot3DAxesFont, this);
     if (ok)
         plot3DAxesFont = font;
     else

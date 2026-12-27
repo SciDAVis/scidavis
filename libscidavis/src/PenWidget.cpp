@@ -97,8 +97,8 @@ void PenWidget::createWidgets()
     dashLineEdit = new QLineEdit(this);
     dashLineEdit->setText(d_custom_dash);
     // # https://snorfalorpagus.net/blog/2014/08/09/validating-user-input-in-pyqt4-using-qvalidator/
-    QRegExp rx("^(\\d+\\s+\\d+\\b\\s*)*$");
-    dashValidator = new QRegExpValidator(rx, this);
+    QRegularExpression rx("^(\\d+\\s+\\d+\\b\\s*)*$");
+    dashValidator = new QRegularExpressionValidator(rx, this);
     // dashLineEdit->setValidator(validator);
 
     dashLineEdit->setMinimumWidth(80);
@@ -150,9 +150,7 @@ void PenWidget::createConnections()
 {
     connect(colorButton, SIGNAL(changed(QColor)), this, SLOT(updateColor(QColor)));
     connect(widthComboBox, SIGNAL(editTextChanged(QString)), this, SLOT(updateWidth(QString)));
-#if QT_VERSION >= 0x050000
     connect(widthComboBox, SIGNAL(currentTextChanged(QString)), this, SLOT(updateWidth(QString)));
-#endif
     connect(lineStyleComboBox, SIGNAL(currentIndexChanged(int)), this, SLOT(updateLineStyle(int)));
     connect(capStyleComboBox, SIGNAL(currentIndexChanged(int)), this, SLOT(updateCapStyle(int)));
     connect(joinStyleComboBox, SIGNAL(currentIndexChanged(int)), this, SLOT(updateJoinStyle(int)));
@@ -337,15 +335,19 @@ void PenWidget::customDashCheck(const QString &s)
     QString text = s;
     int i = 0;
     QValidator::State status = dashValidator->validate(text, i);
+    const bool dark = dashLineEdit->palette().color(QPalette::Base).lightness() < 128;
     switch (status) {
     case QValidator::Invalid:
-        dashLineEdit->setStyleSheet("QLineEdit { background-color: #f6989d }");
+        dashLineEdit->setStyleSheet(dark ? "QLineEdit { background-color: #6b2b2f; color: #f0f0f0; }"
+                                         : "QLineEdit { background-color: #f6989d; color: #000000; }");
         break;
     case QValidator::Intermediate:
-        dashLineEdit->setStyleSheet("QLineEdit { background-color: #fff79a }");
+        dashLineEdit->setStyleSheet(dark ? "QLineEdit { background-color: #6b6324; color: #f0f0f0; }"
+                                         : "QLineEdit { background-color: #fff79a; color: #000000; }");
         break;
     case QValidator::Acceptable:
-        dashLineEdit->setStyleSheet("QLineEdit { background-color: #c4df9b }");
+        dashLineEdit->setStyleSheet(dark ? "QLineEdit { background-color: #2f5b31; color: #f0f0f0; }"
+                                         : "QLineEdit { background-color: #c4df9b; color: #000000; }");
         break;
     }
     return;
@@ -368,15 +370,9 @@ void PenWidget::updateCustomDash()
 
 QVector<qreal> PenWidget::dashPattern()
 {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
     QStringList custDash = d_custom_dash.split(' ', Qt::SkipEmptyParts);
     QVector<qreal> custDashF;
     for (auto s : d_custom_dash.split(' ', Qt::SkipEmptyParts))
-#else
-    QStringList custDash = d_custom_dash.split(' ', QString::SkipEmptyParts);
-    QVector<qreal> custDashF;
-    for (auto s : d_custom_dash.split(' ', QString::SkipEmptyParts))
-#endif
         custDashF << s.toDouble();
     return custDashF;
 }

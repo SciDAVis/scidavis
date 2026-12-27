@@ -32,12 +32,13 @@
 #define RANGE_SELECTOR_TOOL_H
 
 #include "PlotToolInterface.h"
-#include <qwt_double_rect.h>
+#include <QRectF>
+#include "QwtCompat.h"
 #include <qwt_plot_marker.h>
 #include <qwt_plot_picker.h>
 
 class QwtPlotCurve;
-class QPoint;
+#include <QPoint>
 class QEvent;
 
 /*! Plot tool for selecting ranges on curves.

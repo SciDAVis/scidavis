@@ -53,7 +53,7 @@ ExpDecayDialog::ExpDecayDialog(int type, QWidget *parent, Qt::WindowFlags fl) : 
     gl1->addWidget(new QLabel(tr("Exponential Fit of")), 0, 0);
 
     boxName = new QComboBox();
-    connect(boxName, SIGNAL(activated(const QString &)), this,
+    connect(boxName, SIGNAL(textActivated(const QString &)), this,
             SLOT(activateCurve(const QString &)));
     gl1->addWidget(boxName, 0, 1);
 
@@ -168,10 +168,11 @@ void ExpDecayDialog::activateCurve(const QString &curveName)
     int precision = app->fit_output_precision;
     double start, end;
     graph->range(graph->curveIndex(curveName), start, end);
-    boxStart->setText(QString::number(qMin(start, end)));
-    boxYOffset->setText(QString::number(c->minYValue(), 'g', precision));
+    boxStart->setText(QString::number(qMin(start, end), 'g', QLocale::FloatingPointShortest));
+    const QRectF r = c->QwtPlotCurve::boundingRect(); // the data, without the symbol margin
+    boxYOffset->setText(QString::number(r.top(), 'g', precision));
     if (slopes < 2)
-        boxAmplitude->setText(QString::number(c->maxYValue() - c->minYValue(), 'g', precision));
+        boxAmplitude->setText(QString::number(r.height(), 'g', precision));
 }
 
 void ExpDecayDialog::changeDataRange()

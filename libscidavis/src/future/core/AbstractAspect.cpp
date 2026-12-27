@@ -89,7 +89,9 @@ bool AbstractAspect::readBasicAttributes(XmlStreamReader *reader)
     str = attribs.value(reader->namespaceUri().toString(), "creation_time").toString();
     QDateTime creation_time = QDateTime::fromString(str, "yyyy-dd-MM hh:mm:ss:zzz");
     if (str.isEmpty() || !creation_time.isValid()) {
-        reader->raiseWarning(tr("Invalid creation time for '%1'. Using current time.").arg(name()));
+        if (!str.isEmpty()) // empty: written by 3.5 and 3.6 for a table of an opened project
+            reader->raiseWarning(
+                    tr("Invalid creation time for '%1'. Using current time.").arg(name()));
         setCreationTime(QDateTime::currentDateTime());
     } else
         setCreationTime(creation_time);

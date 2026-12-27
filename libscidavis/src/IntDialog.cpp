@@ -88,7 +88,7 @@ IntDialog::IntDialog(QWidget *parent, Qt::WindowFlags fl) : QDialog(parent, fl)
     connect(buttonOk, SIGNAL(clicked()), this, SLOT(accept()));
     connect(buttonCancel, SIGNAL(clicked()), this, SLOT(reject()));
     connect(buttonHelp, SIGNAL(clicked()), this, SLOT(help()));
-    connect(boxName, SIGNAL(activated(const QString &)), this,
+    connect(boxName, SIGNAL(textActivated(const QString &)), this,
             SLOT(activateCurve(const QString &)));
 }
 
@@ -107,17 +107,18 @@ void IntDialog::accept()
     }
 
     double start = 0, stop = 0;
-    double minx = c->minXValue();
-    double maxx = c->maxXValue();
+    const QRectF dataRect = c->QwtPlotCurve::boundingRect(); // without the symbol margin
+    const double minx = dataRect.left();
+    const double maxx = dataRect.right();
 
     // Check the Xmin
     QString from = boxStart->text().toLower();
     if (from == "min") {
-        boxStart->setText(QString::number(minx));
-        return;
+        start = minx;
+        boxStart->setText(QString::number(minx, 'g', QLocale::FloatingPointShortest));
     } else if (from == "max") {
-        boxStart->setText(QString::number(maxx));
-        return;
+        start = maxx;
+        boxStart->setText(QString::number(maxx, 'g', QLocale::FloatingPointShortest));
     } else {
         try {
             MyParser parser;
@@ -154,11 +155,11 @@ void IntDialog::accept()
     // Check Xmax
     QString end = boxEnd->text().toLower();
     if (end == "min") {
-        boxEnd->setText(QString::number(minx));
-        return;
+        stop = minx;
+        boxEnd->setText(QString::number(minx, 'g', QLocale::FloatingPointShortest));
     } else if (end == "max") {
-        boxEnd->setText(QString::number(maxx));
-        return;
+        stop = maxx;
+        boxEnd->setText(QString::number(maxx, 'g', QLocale::FloatingPointShortest));
     } else {
         try {
             MyParser parser;
@@ -173,7 +174,8 @@ void IntDialog::accept()
                 boxEnd->setFocus();
                 return;
                 */
-                boxEnd->setText(QString::number(maxx));
+                stop = maxx;
+                boxEnd->setText(QString::number(maxx, 'g', QLocale::FloatingPointShortest));
             }
             if (stop < minx) {
                 QMessageBox::warning((ApplicationWindow *)parent(), tr("Input error"),
@@ -194,7 +196,7 @@ void IntDialog::accept()
     }
 
     Integration *i = new Integration((ApplicationWindow *)this->parent(), graph, curveName,
-                                     boxStart->text().toDouble(), boxEnd->text().toDouble());
+                                     start, stop); // the text can be an expression
     i->setMethod((Integration::InterpolationMethod)boxMethod->currentIndex());
     i->run();
     delete i;
@@ -228,8 +230,8 @@ void IntDialog::activateCurve(const QString &curveName)
 
     double start, end;
     graph->range(graph->curveIndex(curveName), start, end);
-    boxStart->setText(QString::number(qMin(start, end), 'g', app->d_decimal_digits));
-    boxEnd->setText(QString::number(qMax(start, end), 'g', app->d_decimal_digits));
+    boxStart->setText(QString::number(qMin(start, end), 'g', QLocale::FloatingPointShortest));
+    boxEnd->setText(QString::number(qMax(start, end), 'g', QLocale::FloatingPointShortest));
 }
 
 void IntDialog::changeDataRange()

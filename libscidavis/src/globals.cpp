@@ -31,6 +31,7 @@
 #include <Python.h>
 #endif
 #include "globals.h"
+#include <QRegularExpression>
 #include "qwt_global.h"
 #include <QMessageBox>
 #include <QIcon>
@@ -41,6 +42,16 @@
 #include "ui_SciDAVisAbout.h"
 
 const QString SciDAVis::copyright_string = "\
+=== SciDAVis ===\n\
+\n\
+SciDAVis is free software for Scientific Data Analysis and Visualization.\n\
+\n\
+Licence: GNU General Public License, version 2 or (at your option) any later version. \
+The portable Windows build bundles components under other licences (among them PyQt6 and GSL, GPL 3), \
+see THIRD-PARTY-NOTICES.md in the program folder.\n\
+\n\
+Updates: Help > Search for Updates looks at the releases on GitHub when you choose it.\n\
+\n\
 === Credits ===\n\
 \n\
 --- Developers ---\n\
@@ -48,7 +59,7 @@ const QString SciDAVis::copyright_string = "\
 The following people have written parts of the SciDAVis source code, ranging from a few lines to large chunks.\n\
 In alphabetical order.\n\
 \n\
-Tilman Benkert[1], Knut Franke, Miquel Garriga, Arun Narayanankutty, Dmitriy Pozitron, Russell Standish\n\
+Tilman Benkert[1], Knut Franke, Miquel Garriga, Arun Narayanankutty, Sergiy M. Ponomarenko (Qt 6 port), Dmitriy Pozitron, Russell Standish\n\
 \n\
 --- Documentation ---\n\
 \n\
@@ -93,17 +104,16 @@ footnotes:\n\
 We also want to acknowledge the people having helped us indirectly by contributing to the following\n\
 fine pieces of software. In no particular order.\n\
 \n\
-Qt (http://doc.trolltech.com/4.3/credits.html),\n\
-Qwt (http://qwt.sourceforge.net/#credits),\n\
+Qt (https://www.qt.io/),\n\
+Qwt (https://qwt.sourceforge.io/),\n\
 Qwtplot3D (http://qwtplot3d.sourceforge.net/),\n\
-muParser (http://muparser.sourceforge.net/),\n\
-Python (http://www.python.org/),\n\
-liborigin (http://sourceforge.net/projects/liborigin/),\n\
-Vim (http://www.vim.org/thanks.php/),\n\
-webgen (http://webgen.rubyforge.org/),\n\
-Doxygen (http://www.doxygen.org/),\n\
-Subversion (http://subversion.tigris.org/),\n\
-GSL (http://www.gnu.org/software/gsl/)\n\
+muParser (https://beltoforion.de/en/muparser/),\n\
+liborigin (https://sourceforge.net/projects/liborigin/),\n\
+MicroTeX (https://github.com/NanoMichael/MicroTeX),\n\
+GSL (https://www.gnu.org/software/gsl/),\n\
+Python (https://www.python.org/), NumPy, SciPy, IPython, qtconsole, matplotlib and PyQt6,\n\
+MSYS2 (https://www.msys2.org/),\n\
+Doxygen (https://www.doxygen.nl/)\n\
 \n\
 ... and many more we just forgot to mention.\n";
 
@@ -132,7 +142,7 @@ QString SciDAVis::extraVersion()
 void SciDAVis::about()
 {
     QString text = SciDAVis::copyright_string;
-    text.replace(QRegExp("\\[1\\]"), "<sup>1</sup>");
+    text.replace(QRegularExpression("\\[1\\]"), "<sup>1</sup>");
     text.replace("é", "&eacute;");
     text.replace("á", "&aacute;");
     text.replace("ö", "&ouml;");
@@ -146,11 +156,10 @@ void SciDAVis::about()
     text.replace("</h2><br><br>", "</h2>");
     text.replace("<br><h1>", "<h1>");
     text.replace("<br><h2>", "<h2>");
+    text.replace(QRegularExpression("(https?://[^\\s<,)]+)"), "<a href=\"\\1\">\\1</a>");
 
     Qt::WindowFlags flags = Qt::WindowTitleHint | Qt::WindowSystemMenuHint;
-#if QT_VERSION >= 0x040500
     flags |= Qt::WindowCloseButtonHint;
-#endif
     QDialog *dialog = new QDialog(0, flags);
     Ui::SciDAVisAbout ui;
     ui.setupUi(dialog);
@@ -167,6 +176,7 @@ void SciDAVis::about()
 #endif
                                    + QObject::tr("\nReleased") + ": "
                                    + QString(SciDAVis::release_date));
+    ui.credits_box->setOpenExternalLinks(true);
     ui.credits_box->setHtml(text);
 
     dialog->exec();

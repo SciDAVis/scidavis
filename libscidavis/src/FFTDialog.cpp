@@ -124,7 +124,7 @@ FFTDialog::FFTDialog(int type, QWidget *parent, Qt::WindowFlags fl) : QDialog(pa
     setFocusProxy(boxName);
 
     // signals and slots connections
-    connect(boxName, SIGNAL(activated(const QString &)), this,
+    connect(boxName, SIGNAL(textActivated(const QString &)), this,
             SLOT(activateCurve(const QString &)));
     connect(buttonOK, SIGNAL(clicked()), this, SLOT(accept()));
     connect(buttonCancel, SIGNAL(clicked()), this, SLOT(reject()));
@@ -169,6 +169,8 @@ void FFTDialog::accept()
 void FFTDialog::setGraph(Graph *g)
 {
     graph = g;
+    // the dialog has nothing to work with once the graph is deleted
+    connect(g, &QObject::destroyed, this, &QWidget::close);
     boxName->addItems(g->analysableCurvesList());
     activateCurve(boxName->currentText());
 }
@@ -177,12 +179,14 @@ void FFTDialog::activateCurve(const QString &curveName)
 {
     if (graph) {
         QwtPlotCurve *c = graph->curve(curveName);
-        if (!c)
+        if (!c || c->dataSize() < 2)
             return;
 
-        boxSampling->setText(QString::number(c->x(1) - c->x(0)));
+        boxSampling->setText(QString::number(curveX(c, 1) - curveX(c, 0)));
     } else if (d_table) {
         int col = d_table->colIndex(curveName);
+        if (col < 0 || d_table->numRows() < 2)
+            return;
         double x0 = d_table->text(0, col).toDouble();
         double x1 = d_table->text(1, col).toDouble();
         boxSampling->setText(QString::number(x1 - x0));
@@ -195,10 +199,11 @@ void FFTDialog::setTable(Table *t)
     QStringList l = t->columnsList();
     boxName->addItems(l);
     boxReal->addItems(l);
+    boxImaginary->addItem(QString());
     boxImaginary->addItems(l);
 
     int xcol = t->firstXCol();
-    if (xcol >= 0) {
+    if (xcol >= 0 && t->numRows() >= 2) {
         boxName->setCurrentIndex(xcol);
 
         double x0 = t->text(0, xcol).toDouble();
@@ -209,13 +214,13 @@ void FFTDialog::setTable(Table *t)
     l = t->selectedColumns();
     int selected = (int)l.size();
     if (!selected) {
-        boxReal->setItemText(boxReal->currentIndex(), QString());
-        boxImaginary->setItemText(boxImaginary->currentIndex(), QString());
+        boxReal->setCurrentIndex(-1);
+        boxImaginary->setCurrentIndex(0);
     } else if (selected == 1) {
         boxReal->setCurrentIndex(t->colIndex(l[0]));
-        boxImaginary->setItemText(boxImaginary->currentIndex(), QString());
+        boxImaginary->setCurrentIndex(0);
     } else {
         boxReal->setCurrentIndex(t->colIndex(l[0]));
-        boxImaginary->setCurrentIndex(t->colIndex(l[1]));
+        boxImaginary->setCurrentIndex(t->colIndex(l[1]) + 1);
     }
 }

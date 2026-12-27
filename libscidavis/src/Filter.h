@@ -186,9 +186,9 @@ std::vector<size_t> Filter::getIndices(const std::vector<T>& data, const T start
     else
     {
         size_t ii = 0;
-        for (auto it = data.cbegin(); data.cend() !=it; ++it)
-        if ((start <= *it)&&(end >= *it))
-            result.push_back(ii++);
+        for (auto it = data.cbegin(); data.cend() != it; ++it, ++ii)
+            if ((start <= *it) && (end >= *it))
+                result.push_back(ii);
     }
     return result;
 }

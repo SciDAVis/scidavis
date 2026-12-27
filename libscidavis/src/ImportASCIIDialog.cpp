@@ -37,7 +37,7 @@
 #include <QHBoxLayout>
 #include <QGroupBox>
 #include <QPushButton>
-#include <QRegExp>
+#include <QRegularExpression>
 #include <QMessageBox>
 #include <QCloseEvent>
 
@@ -45,7 +45,7 @@ ImportASCIIDialog::ImportASCIIDialog(bool import_mode_enabled, QWidget *parent, 
                                      Qt::WindowFlags flags)
     : ExtensibleFileDialog(parent, extended, flags)
 {
-    setWindowTitle(tr("Import ASCII File(s)"));
+    setWindowTitle(tr("Import text / CSV file(s)"));
 
     QStringList filters;
     filters << tr("All files") + " (*)";
@@ -234,7 +234,7 @@ const QString ImportASCIIDialog::columnSeparator() const
     sep.replace("\\t", "\t");
 
     /* TODO
-    if (sep.contains(QRegExp("[0-9.eE+-]")))
+    if (sep.contains(QRegularExpression("[0-9.eE+-]")))
             QMessageBox::warning(this, tr("Import options error"),
                             tr("The separator must not contain the following characters:
     0-9eE.+-"));
@@ -293,7 +293,7 @@ QLocale ImportASCIIDialog::decimalSeparators()
     QLocale locale;
     switch (boxDecimalSeparator->currentIndex()) {
     case 0:
-        locale = QLocale::system();
+        locale = QLocale(); // the one of the program, which the box shows
         break;
     case 1:
         locale = QLocale::c();

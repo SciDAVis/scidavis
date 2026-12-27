@@ -29,7 +29,7 @@
 #include "VectorCurve.h"
 
 #include <qwt_painter.h>
-#include <qwt_double_rect.h>
+#include <QRectF>
 #include <QPainter>
 #include <QLocale>
 
@@ -53,6 +53,7 @@ VectorCurve::VectorCurve(VectorStyle style, Table *t, const QString &xColName, Q
 
     d_end_x_a = endCol1;
     d_end_y_m = endCol2;
+    vectorEnd = nullptr;
 }
 
 void VectorCurve::copy(const VectorCurve *vc)
@@ -63,19 +64,21 @@ void VectorCurve::copy(const VectorCurve *vc)
     d_headAngle = vc->d_headAngle;
     d_position = vc->d_position;
     pen = vc->pen;
-    vectorEnd = (QwtArrayData *)vc->vectorEnd->copy();
+    delete vectorEnd;
+    vectorEnd = vc->vectorEnd ? new VectorEndData(*vc->vectorEnd) : nullptr;
 }
 
-void VectorCurve::draw(QPainter *painter, const QwtScaleMap &xMap, const QwtScaleMap &yMap,
-                       int from, int to) const
+void VectorCurve::drawSeries(QPainter *painter, const QwtScaleMap &xMap, const QwtScaleMap &yMap, const QRectF &canvasRect, int from, int to) const
 {
+    if (to < 0)
+        to = int(dataSize()) - 1;
     if (!painter || dataSize() <= 0)
         return;
 
     if (to < 0)
         to = dataSize() - 1;
 
-    QwtPlotCurve::draw(painter, xMap, yMap, from, to);
+    QwtPlotCurve::drawSeries(painter, xMap, yMap, canvasRect, from, to);
 
     painter->save();
     painter->setPen(pen);
@@ -86,8 +89,11 @@ void VectorCurve::draw(QPainter *painter, const QwtScaleMap &xMap, const QwtScal
 void VectorCurve::drawVector(QPainter *painter, const QwtScaleMap &xMap, const QwtScaleMap &yMap,
                              int from, int to) const
 {
+    if (!vectorEnd)
+        return;
+    const int lim = qMin(to, qMin(int(dataSize()), int(vectorEnd->size())) - 1);
     if (d_type == Graph::VectXYAM) {
-        for (int i = from; i <= to; i++) {
+        for (int i = from; i <= lim; i++) {
             const double x0 = x(i);
             const double y0 = y(i);
             const double angle = vectorEnd->x(i);
@@ -122,7 +128,7 @@ void VectorCurve::drawVector(QPainter *painter, const QwtScaleMap &xMap, const Q
             drawArrowHead(painter, xs, ys, xe, ye);
         }
     } else {
-        for (int i = from; i <= to; i++) {
+        for (int i = from; i <= lim; i++) {
             const int xs = xMap.transform(x(i));
             const int ys = yMap.transform(y(i));
             const int xe = xMap.transform(vectorEnd->x(i));
@@ -182,9 +188,10 @@ void VectorCurve::setVectorEnd(const QString &xColName, const QString &yColName)
     loadData();
 }
 
-void VectorCurve::setVectorEnd(const QwtArray<double> &x, const QwtArray<double> &y)
+void VectorCurve::setVectorEnd(const QVector<double> &x, const QVector<double> &y)
 {
-    vectorEnd = new QwtArrayData(x, y);
+    delete vectorEnd;
+    vectorEnd = new VectorEndData(x, y);
 }
 
 int VectorCurve::width()
@@ -226,14 +233,16 @@ void VectorCurve::fillArrowHead(bool fill)
         filledArrow = fill;
 }
 
-QwtDoubleRect VectorCurve::boundingRect() const
+QRectF VectorCurve::boundingRect() const
 {
-    QwtDoubleRect rect = QwtPlotCurve::boundingRect();
+    QRectF rect = QwtPlotCurve::boundingRect();
+    if (!vectorEnd)
+        return rect;
 
     if (d_type == Graph::VectXYXY)
         rect |= vectorEnd->boundingRect();
     else {
-        int rows = abs(d_end_row - d_start_row) + 1;
+        const int rows = qMin(int(dataSize()), int(vectorEnd->size()));
         for (int i = 0; i < rows; i++) {
             double x_i = x(i);
             double y_i = y(i);
@@ -241,16 +250,16 @@ QwtDoubleRect VectorCurve::boundingRect() const
             double mag = vectorEnd->y(i);
             switch (d_position) {
             case Tail:
-                rect |= QwtDoubleRect(x_i, y_i, mag * cos(angle), mag * sin(angle)).normalized();
+                rect |= QRectF(x_i, y_i, mag * cos(angle), mag * sin(angle)).normalized();
                 break;
             case Middle: {
-                QwtDoubleRect rect_i(0, 0, fabs(mag * cos(angle)), fabs(mag * sin(angle)));
-                rect_i.moveCenter(QwtDoublePoint(x_i, y_i));
+                QRectF rect_i(0, 0, fabs(mag * cos(angle)), fabs(mag * sin(angle)));
+                rect_i.moveCenter(QPointF(x_i, y_i));
                 rect |= rect_i;
                 break;
             }
             case Head:
-                rect |= QwtDoubleRect(x_i, y_i, -mag * cos(angle), -mag * sin(angle)).normalized();
+                rect |= QRectF(x_i, y_i, -mag * cos(angle), -mag * sin(angle)).normalized();
                 break;
             }
         }
@@ -262,40 +271,14 @@ void VectorCurve::updateColumnNames(const QString &oldName, const QString &newNa
                                     bool updateTableName)
 {
     if (updateTableName) {
-        QString s = title().text();
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
-        QStringList lst = s.split("_", Qt::SkipEmptyParts);
-        if (lst[0] == oldName)
-            setTitle(newName + "_" + lst[1]);
-
-        lst = d_x_column.split("_", Qt::SkipEmptyParts);
-        if (lst[0] == oldName)
-            d_x_column = newName + "_" + lst[1];
-
-        lst = d_end_x_a.split("_", Qt::SkipEmptyParts);
-        if (lst[0] == oldName)
-            d_end_x_a = newName + "_" + lst[1];
-
-        lst = d_end_y_m.split("_", Qt::SkipEmptyParts);
-        if (lst[0] == oldName)
-            d_end_y_m = newName + "_" + lst[1];
-#else
-        QStringList lst = s.split("_", QString::SkipEmptyParts);
-        if (lst[0] == oldName)
-            setTitle(newName + "_" + lst[1]);
-
-        lst = d_x_column.split("_", QString::SkipEmptyParts);
-        if (lst[0] == oldName)
-            d_x_column = newName + "_" + lst[1];
-
-        lst = d_end_x_a.split("_", QString::SkipEmptyParts);
-        if (lst[0] == oldName)
-            d_end_x_a = newName + "_" + lst[1];
-
-        lst = d_end_y_m.split("_", QString::SkipEmptyParts);
-        if (lst[0] == oldName)
-            d_end_y_m = newName + "_" + lst[1];
-#endif
+        if (d_table && d_table->name() != oldName && d_table->name() != newName)
+            return;
+        const QString s = title().text();
+        if (s.startsWith(oldName + "_"))
+            setTitle(newName + s.mid(oldName.length()));
+        for (QString *column : { &d_x_column, &d_end_x_a, &d_end_y_m })
+            if (column->startsWith(oldName + "_"))
+                *column = newName + column->mid(oldName.length());
     } else {
         if (title().text() == oldName)
             setTitle(newName);
@@ -334,30 +317,29 @@ bool VectorCurve::loadData()
     int endXCol = d_table->colIndex(d_end_x_a);
     int endYCol = d_table->colIndex(d_end_y_m);
 
+    if (xcol < 0 || ycol < 0 || endXCol < 0 || endYCol < 0)
+        return false;
+
     int rows = abs(d_end_row - d_start_row) + 1;
     QVector<double> X(rows), Y(rows), X2(rows), Y2(rows);
     int size = 0;
-    for (int i = d_start_row; i <= d_end_row; i++) {
-        QString xval = d_table->text(i, xcol);
-        QString yval = d_table->text(i, ycol);
-        QString xend = d_table->text(i, endXCol);
-        QString yend = d_table->text(i, endYCol);
-        if (!xval.isEmpty() && !yval.isEmpty() && !xend.isEmpty() && !yend.isEmpty()) {
-            bool valid_data = true;
-            X[size] = QLocale().toDouble(xval, &valid_data);
-            if (!valid_data)
-                continue;
-            Y[size] = QLocale().toDouble(yval, &valid_data);
-            if (!valid_data)
-                continue;
-            X2[size] = QLocale().toDouble(xend, &valid_data);
-            if (!valid_data)
-                continue;
-            Y2[size] = QLocale().toDouble(yend, &valid_data);
-            if (valid_data)
-                size++;
+    // the number itself: the text of a cell is rounded to the digits that are shown
+    auto number = [this](int row, int col, double *value) {
+        if (d_table->columnType(col) == SciDAVis::ColumnMode::Numeric) {
+            *value = d_table->column(col)->valueAt(row);
+            return !d_table->column(col)->isInvalid(row);
         }
-    }
+        bool ok = false;
+        *value = QLocale().toDouble(d_table->text(row, col), &ok);
+        return ok;
+    };
+    d_index_to_row.clear();
+    for (int i = d_start_row; i <= d_end_row && i < d_table->numRows(); i++)
+        if (number(i, xcol, &X[size]) && number(i, ycol, &Y[size]) && number(i, endXCol, &X2[size])
+            && number(i, endYCol, &Y2[size])) {
+            d_index_to_row << i;
+            size++;
+        }
 
     if (!size)
         return false;

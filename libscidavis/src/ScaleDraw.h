@@ -29,6 +29,7 @@
 #ifndef SCALES_H
 #define SCALES_H
 
+#include <qwt_text.h>
 #include <QDateTime>
 #include <QStringList>
 #include <QLocale>
@@ -68,7 +69,7 @@ public:
     void setMinorTicksStyle(TicksStyle type) { d_minTicks = type; };
 
 protected:
-    void drawTick(QPainter *p, double value, int len) const;
+    void drawTick(QPainter *p, double value, double len) const override;
 
 private:
     QString formula_string;

@@ -110,6 +110,8 @@ private:
     int d_count;
     //! Backups of the removed columns
     QVector<QVector<qreal>> d_backups;
+    //! And their widths
+    QVector<int> d_sizes;
 };
 
 ///////////////////////////////////////////////////////////////////////////
@@ -139,6 +141,8 @@ private:
     int d_count;
     //! Backups of the removed rows
     QVector<QVector<qreal>> d_backups;
+    //! And their heights
+    QVector<int> d_sizes;
 };
 
 ///////////////////////////////////////////////////////////////////////////

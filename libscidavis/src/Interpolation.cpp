@@ -117,7 +117,7 @@ void Interpolation::calculateOutputData(std::vector<double>& x, std::vector<doub
     gsl_spline *interp = gsl_spline_alloc(method, d_x.size());
     gsl_spline_init(interp, d_x.data(), d_y.data(), d_x.size());
 
-    double step = (d_to - d_from) / (double)(d_points - 1);
+    double step = (d_points > 1) ? ((d_to - d_from) / (double)(d_points - 1)) : 0.0;
     for (int j = 0; j < d_points; j++) {
         x[j] = d_from + j * step;
         y[j] = gsl_spline_eval(interp, x[j], acc);
@@ -127,7 +127,7 @@ void Interpolation::calculateOutputData(std::vector<double>& x, std::vector<doub
     gsl_interp_accel_free(acc);
 }
 
-bool Interpolation::isDataAcceptable()
+bool Interpolation::isDataAcceptable() const
 {
     // GSL interpolation routines fail with division by zero on such data
     for (unsigned i = 1; i < d_x.size(); i++)

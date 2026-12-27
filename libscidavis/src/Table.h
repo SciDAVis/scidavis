@@ -119,6 +119,7 @@ public:
     }
 
     void closeEvent(QCloseEvent *);
+    void changeEvent(QEvent *e) override;
 public slots:
     void copy(Table *m);
     int numRows();
@@ -299,6 +300,7 @@ protected slots:
     void addFunction();
     void addReference();
     void updateFunctionDoc();
+    void updateFormulaLabel();
     void handleAspectDescriptionChange(const AbstractAspect *aspect);
     void handleAspectDescriptionAboutToChange(const AbstractAspect *aspect);
 

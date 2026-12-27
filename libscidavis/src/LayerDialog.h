@@ -30,6 +30,7 @@
 #define LAYERDIALOG_H
 
 #include "MultiLayer.h"
+#include <QPointer>
 
 class QGroupBox;
 class QPushButton;
@@ -52,7 +53,7 @@ protected slots:
     void enableLayoutOptions(bool ok);
 
 private:
-    MultiLayer *multi_layer;
+    QPointer<MultiLayer> multi_layer;
 
     QPushButton *buttonOk;
     QPushButton *buttonCancel;

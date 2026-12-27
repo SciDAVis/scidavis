@@ -39,7 +39,8 @@
 #include "Folder.h"
 #include <math.h>
 #include <QtCore/QByteArray>
-#include <QtCore/QRegExp>
+#include <QRegularExpression>
+#include "RegexUtil.h"
 
 /**
  * \class MuParserScript
@@ -200,6 +201,10 @@ double *MuParserScript::variableFactory(const mu::string_type::value_type *name,
  */
 bool MuParserScript::setDouble(double value, const char *name)
 {
+    if (name && name[0] == 'i' && name[1] == '\0' && m_varI) {
+        *m_varI = value;
+        return true;
+    }
     QString baName(name);
     auto entry = m_variables.find(baName);
     if (entry == m_variables.end()) {
@@ -212,30 +217,29 @@ bool MuParserScript::setDouble(double value, const char *name)
             emit_error(QStringFromString(e.GetMsg()), 0);
             return false;
         }
+        if (baName == QLatin1String("i"))
+            m_varI = entry.operator->();
     } else
         // variable is known and only needs to be updated
         *entry = value;
     return true;
 }
 
-/**
- * \brief Implements column() function for tables.
- *
- * \arg \c columnPath Path to the column to read data from. See resolveColumnPath().
- *
- * The row to read from is determined by the muParser variable "i" set during iteration of a column
- * formula. For explicitly specifying the row, use cell() instead.
- *
- * \sa tableCellFunction()
- */
 double MuParserScript::tableColumnFunction(const mu::string_type::value_type *columnPath)
 {
-    Column *column = s_currentInstance->resolveColumnPath(QStringFromString(columnPath));
-    if (!column)
-        return NAN; // failsafe, shouldn't happen
-    int row = qRound(s_currentInstance->m_variables["i"]) - 1;
+    const QString path = QStringFromString(columnPath);
+    Column *column = s_currentInstance->m_colCache.value(path, nullptr);
+    if (!column) {
+        column = s_currentInstance->resolveColumnPath(path);
+        if (!column)
+            return NAN; // failsafe, shouldn't happen
+        s_currentInstance->m_colCache.insert(path, column);
+    }
+    const double iVal = s_currentInstance->m_varI ? *s_currentInstance->m_varI
+                                                  : s_currentInstance->m_variables["i"];
+    int row = qRound(iVal) - 1;
     if (column->isInvalid(row))
-        throw new EmptySourceError();
+        throw EmptySourceError();
     return column->valueAt(row);
 }
 
@@ -266,7 +270,7 @@ double MuParserScript::tableColumn_Function(double columnIndex)
                                   .arg(thisTable->objectName()));
     int row = qRound(s_currentInstance->m_variables["i"]) - 1;
     if (column->isInvalid(row))
-        throw new EmptySourceError();
+        throw EmptySourceError();
     return column->valueAt(row);
 }
 
@@ -303,7 +307,7 @@ double MuParserScript::tableColumn__Function(const mu::string_type::value_type *
                 tr("There's no column %1 in table %2!").arg(qRound(columnIndex)).arg(tableName));
     int row = qRound(s_currentInstance->m_variables["i"]) - 1;
     if (column->isInvalid(row))
-        throw new EmptySourceError();
+        throw EmptySourceError();
     return column->valueAt(row);
 }
 
@@ -323,7 +327,7 @@ double MuParserScript::tableCellFunction(const mu::string_type::value_type *colu
         return NAN; // failsafe, shouldn't happen
     int row = qRound(rowIndex) - 1;
     if (column->isInvalid(row))
-        throw new EmptySourceError();
+        throw EmptySourceError();
     return column->valueAt(row);
 }
 
@@ -350,7 +354,7 @@ double MuParserScript::tableCell_Function(double columnIndex, double rowIndex)
                                   .arg(thisTable->objectName()));
     int row = qRound(rowIndex) - 1;
     if (column->isInvalid(row))
-        throw new EmptySourceError();
+        throw EmptySourceError();
     return column->valueAt(row);
 }
 
@@ -396,7 +400,7 @@ Column *MuParserScript::resolveColumnPath(const QString &path)
 
     // Split path into components.
     // While escape handling would be possible using a regular expression, it would require
-    // lookbehind assertions, which are currently not supported by QRegExp. Thus, we can't simply
+    // lookbehind assertions, which are currently not supported by QRegularExpression. Thus, we can't simply
     // use QString::split() and have to explicitly loop over the characters in path.
     QStringList pathComponents;
     QString current;
@@ -490,17 +494,19 @@ Column *MuParserScript::resolveColumnPath(const QString &path)
  */
 bool MuParserScript::translateLegacyFunctions(QString &input)
 {
-    QRegExp legacyFunction("(\\W||^)(col|tablecol|cell)\\s*\\(");
+    QRegularExpression legacyFunction("(\\W|^)(col|tablecol|cell)\\s*\\(",
+                                      QRegularExpression::UseUnicodePropertiesOption);
+    QRegularExpressionMatch legacyMatch;
 
-    int functionStart = legacyFunction.indexIn(input, 0);
+    int functionStart = reIndexIn(legacyFunction, input, legacyMatch, 0);
     while (functionStart != -1) {
         QStringList arguments;
-        int functionEnd = functionStart; // initialization is a failsafe
+        int functionEnd = -1;
         QString replacement;
 
         // parse arguments of function
         QString currentArgument;
-        for (int i = functionStart + legacyFunction.matchedLength(), parenthesisLevel = 1;
+        for (int i = functionStart + legacyMatch.capturedLength(), parenthesisLevel = 1;
              parenthesisLevel > 0 && i < input.size(); i++) {
             switch (input.at(i).toLatin1()) {
             case '"':
@@ -508,14 +514,16 @@ bool MuParserScript::translateLegacyFunctions(QString &input)
                 for (i++; i < input.size() && input.at(i) != QChar('"'); i++)
                     if (input.at(i) == QChar('\\')) {
                         currentArgument += '\\';
-                        currentArgument += input.at(++i);
+                        if (i + 1 < input.size())
+                            currentArgument += input.at(++i);
                     } else
                         currentArgument += input.at(i);
                 currentArgument += '"';
                 break;
             case '\\':
                 currentArgument += '\\';
-                currentArgument += input.at(++i);
+                if (i + 1 < input.size())
+                    currentArgument += input.at(++i);
                 break;
             case '(':
                 parenthesisLevel++;
@@ -530,7 +538,7 @@ bool MuParserScript::translateLegacyFunctions(QString &input)
                 break;
             case ',':
                 if (parenthesisLevel == 1) {
-                    arguments << currentArgument;
+                    arguments << currentArgument.trimmed();
                     currentArgument.clear();
                 } else
                     currentArgument += ',';
@@ -540,11 +548,11 @@ bool MuParserScript::translateLegacyFunctions(QString &input)
                 break;
             }
         }
-        arguments << currentArgument;
+        arguments << currentArgument.trimmed(); // col( "a" ) is col("a")
 
         // select replacement function call
         Table *table = qobject_cast<Table *>(Context);
-        if (legacyFunction.cap(2) == "col") {
+        if (legacyMatch.captured(2) == "col") {
             QString columnArgument;
             bool numericColumn = false;
             if (arguments.at(0).startsWith("\"")) {
@@ -576,7 +584,7 @@ bool MuParserScript::translateLegacyFunctions(QString &input)
             } else
                 replacement =
                         QString("column") + (numericColumn ? "_" : "") + "(" + columnArgument + ")";
-        } else if (legacyFunction.cap(2) == "tablecol") {
+        } else if (legacyMatch.captured(2) == "tablecol") {
             // assert number of arguments == 2
             if (arguments.size() != 2) {
                 emit_error(tr("tablecol: wrong number of arguments (need 2, got %1)")
@@ -595,8 +603,10 @@ bool MuParserScript::translateLegacyFunctions(QString &input)
                 columnArgument.replace("\\", "\\\\");
                 columnArgument.replace("/", "\\/");
                 // remove quotation marks
-                tableArgument.remove(tableArgument.size() - 1, 1);
-                columnArgument.remove(0, 1);
+                if (!tableArgument.isEmpty())
+                    tableArgument.remove(tableArgument.size() - 1, 1);
+                if (!columnArgument.isEmpty())
+                    columnArgument.remove(0, 1);
                 replacement = QString("column(") + tableArgument + "/" + columnArgument + ")";
             } else {
                 // tablecol("table", column) -> column__("table", column)
@@ -605,7 +615,7 @@ bool MuParserScript::translateLegacyFunctions(QString &input)
                     return false;
                 replacement = QString("column__(") + arguments.at(0) + "," + rowArgument + ")";
             }
-        } else { // legacyFunction.cap(2) == "cell"
+        } else { // legacyMatch.captured(2) == "cell"
             // assert number of arguments == 2
             if (arguments.size() != 2) {
                 emit_error(tr("cell: wrong number of arguments (need 2, got %1)")
@@ -632,15 +642,18 @@ bool MuParserScript::translateLegacyFunctions(QString &input)
             }
         }
 
+        if (functionEnd < 0)
+            break; // unmatched '(' -> let muParser report syntax error
+
         // do replacement
-        if (legacyFunction.cap(1).isEmpty())
+        if (legacyMatch.captured(1).isEmpty())
             // matched with ^, not \W (lookbehind assertion would be darn handy...)
             input.replace(functionStart, functionEnd - functionStart + 1, replacement);
         else
             // need to adjust for the additional matched character
             input.replace(functionStart + 1, functionEnd - functionStart, replacement);
         // search for next match, starting at the end of the replaced text
-        functionStart = legacyFunction.indexIn(input, functionStart + replacement.length());
+        functionStart = reIndexIn(legacyFunction, input, legacyMatch, functionStart + replacement.length());
     } // while (functionStart != -1)
     return true;
 }
@@ -655,34 +668,34 @@ bool MuParserScript::compile(bool asFunction)
 {
     Q_UNUSED(asFunction); // only needed for Python
 
-    QString intermediate = Code.trimmed(); // pre-processed version of #Code
-
-    // remove comments
-    bool inString = false;
-    int commentStart = -1;
-    for (int i = 0; i < intermediate.size(); i++)
-        switch (intermediate.at(i).toLatin1()) {
-        case '"':
-            if (commentStart < 0)
-                inString = !inString;
-            break;
-        case '#':
-            if (!inString)
-                commentStart = i;
-            break;
-        case '\n':
-            if (commentStart >= 0) {
-                intermediate.remove(commentStart, i - commentStart);
-                i = commentStart;
-                commentStart = -1;
-            }
-            break;
+    // Comments are removed, new lines and semicolons become the commas of muParser; what is between quotes
+    // stays as it is. Separators before the first and after the last expression are left out.
+    QString intermediate; // pre-processed version of #Code
+    bool inString = false, separator = false;
+    for (int i = 0; i < Code.size(); i++) {
+        const QChar c = Code.at(i);
+        if (inString) {
+            intermediate += c;
+            if (c == '\\' && i + 1 < Code.size())
+                intermediate += Code.at(++i);
+            else if (c == '"')
+                inString = false;
+        } else if (c == '#') {
+            while (i + 1 < Code.size() && Code.at(i + 1) != '\n')
+                i++;
+        } else if (c == '\n' || c == ';') {
+            separator = true;
+        } else if (c.isSpace()) {
+            if (!separator && !intermediate.isEmpty())
+                intermediate += ' ';
+        } else {
+            if (separator && !intermediate.isEmpty())
+                intermediate += ", ";
+            separator = false;
+            inString = c == '"';
+            intermediate += c;
         }
-    if (commentStart >= 0)
-        intermediate.remove(commentStart, intermediate.size() - commentStart);
-
-    // simplify statement separators
-    intermediate.replace(QRegExp("([;\\n]\\s*)+"), ", ");
+    }
 
     // recursively translate legacy functions col(), tablecol() and cell()
     if (Context && Context->inherits("Table"))
@@ -696,7 +709,21 @@ bool MuParserScript::compile(bool asFunction)
         return false;
     }
 
+    m_colCache.clear();
     compiled = isCompiled;
+    return true;
+}
+
+bool MuParserScript::exec()
+{
+    // like the Python console, show the value of the expression (notes and the console print it)
+    QVariant result = eval();
+    if (!result.isValid())
+        return false;
+    if (result.typeId() == QMetaType::Double)
+        emit print(QString::number(result.toDouble(), 'g', 12));
+    else if (!result.toString().isEmpty())
+        emit print(result.toString());
     return true;
 }
 
@@ -704,11 +731,18 @@ QVariant MuParserScript::eval()
 {
     if (compiled != Script::isCompiled && !compile())
         return QVariant();
+    struct CurrentGuard
+    {
+        MuParserScript *prev;
+        explicit CurrentGuard(MuParserScript *cur) : prev(s_currentInstance)
+        {
+            s_currentInstance = cur;
+        }
+        ~CurrentGuard() { s_currentInstance = prev; }
+    } guard(this);
     try {
-        // see documentation of s_currentInstance for explanation
-        s_currentInstance = this;
         return m_parser.Eval();
-    } catch (EmptySourceError *) {
+    } catch (const EmptySourceError &) {
         // formula tried to access a table cell marked as invalid
         return "";
     } catch (mu::ParserError &e) {

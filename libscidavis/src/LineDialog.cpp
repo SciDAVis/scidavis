@@ -187,11 +187,11 @@ void LineDialog::initGeometryTab()
 void LineDialog::displayCoordinates(int unit)
 {
     if (unit == ScaleCoordinates) {
-        QwtDoublePoint sp = lm->startPointCoord();
+        QPointF sp = lm->startPointCoord();
         xStartBox->setText(QString::number(sp.x()));
         yStartBox->setText(QString::number(sp.y()));
 
-        QwtDoublePoint ep = lm->endPointCoord();
+        QPointF ep = lm->endPointCoord();
         xEndBox->setText(QString::number(ep.x()));
         yEndBox->setText(QString::number(ep.y()));
     } else {
@@ -208,11 +208,18 @@ void LineDialog::displayCoordinates(int unit)
 
 void LineDialog::setCoordinates(int unit)
 {
+    // a field nobody typed into shows six digits of the number: such a point stays exactly where it is
+    const bool typed = xStartBox->isModified() || yStartBox->isModified() || xEndBox->isModified()
+            || yEndBox->isModified();
+    if (!typed)
+        return;
     if (unit == ScaleCoordinates) {
-        lm->setStartPoint(xStartBox->text().replace(",", ".").toDouble(),
-                          yStartBox->text().replace(",", ".").toDouble());
-        lm->setEndPoint(xEndBox->text().replace(",", ".").toDouble(),
-                        yEndBox->text().replace(",", ".").toDouble());
+        auto number = [](const QLineEdit *box, double old) {
+            return box->isModified() ? box->text().replace(",", ".").toDouble() : old;
+        };
+        const QPointF sp = lm->startPointCoord(), ep = lm->endPointCoord();
+        lm->setStartPoint(number(xStartBox, sp.x()), number(yStartBox, sp.y()));
+        lm->setEndPoint(number(xEndBox, ep.x()), number(yEndBox, ep.y()));
     } else {
         lm->setStartPoint(QPoint(xStartBox->text().toInt(), yStartBox->text().toInt()));
         lm->setEndPoint(QPoint(xEndBox->text().toInt(), yEndBox->text().toInt()));

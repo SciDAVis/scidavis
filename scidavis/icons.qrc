@@ -88,6 +88,8 @@
 	<file alias="area.xpm">icons/area.xpm</file>
 	<file alias="cursors.xpm">icons/cursors.xpm</file>
 	<file alias="close.xpm">icons/close.xpm</file>
+	<file alias="export.png">icons/export.png</file>
+	<file alias="export-table.png">icons/export-table.png</file>
 	<file alias="hand.xpm">icons/hand.xpm</file>
 	<file alias="xerror.xpm">icons/xerror.xpm</file>
 	<file alias="yerror.xpm">icons/yerror.xpm</file>

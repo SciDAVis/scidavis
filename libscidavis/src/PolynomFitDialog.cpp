@@ -94,7 +94,7 @@ PolynomFitDialog::PolynomFitDialog(QWidget *parent, Qt::WindowFlags fl) : QDialo
 
     connect(buttonFit, SIGNAL(clicked()), this, SLOT(fit()));
     connect(buttonCancel, SIGNAL(clicked()), this, SLOT(reject()));
-    connect(boxName, SIGNAL(activated(const QString &)), this,
+    connect(boxName, SIGNAL(textActivated(const QString &)), this,
             SLOT(activateCurve(const QString &)));
 }
 
@@ -146,8 +146,8 @@ void PolynomFitDialog::activateCurve(const QString &curveName)
     double start, end;
     graph->range(graph->curveIndex(curveName), start, end);
 
-    boxStart->setText(QString::number(start, 'g', 15));
-    boxEnd->setText(QString::number(end, 'g', 15));
+    boxStart->setText(QString::number(start, 'g', QLocale::FloatingPointShortest));
+    boxEnd->setText(QString::number(end, 'g', QLocale::FloatingPointShortest));
 }
 
 void PolynomFitDialog::changeDataRange()

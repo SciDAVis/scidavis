@@ -27,6 +27,7 @@
  *                                                                         *
  ***************************************************************************/
 
+#include "SvgIcon.h"
 #include "core/column/Column.h"
 #include "table/future_Table.h"
 #include "table/TableModel.h"
@@ -110,15 +111,12 @@ QVariant TableModel::data(const QModelIndex &index, int role) const
         if (d_formula_mode)
             return QVariant(col_ptr->formula(row));
         if (col_ptr->isInvalid(row))
-            return QVariant(tr("-", "string for invalid rows"));
+            return QVariant(QString()); // an empty cell is shown empty, as in Origin (see the tooltip)
 
         return QVariant(col_ptr->asStringColumn()->textAt(row) + postfix);
     }
     case Qt::ForegroundRole: {
-        if (col_ptr->isInvalid(index.row()))
-            return QVariant(QBrush(QColor(0xff, 0, 0))); // invalid -> red letters
-        else
-            return QVariant(QBrush(QColor(0, 0, 0)));
+        return QVariant(); // use the table palette (the text colour follows the theme)
     }
     case MaskingRole:
         return QVariant(col_ptr->isMasked(row));
@@ -126,7 +124,7 @@ QVariant TableModel::data(const QModelIndex &index, int role) const
         return QVariant(col_ptr->formula(row));
     case Qt::DecorationRole:
         if (d_formula_mode)
-            return QIcon(QPixmap(":/equals.png"));
+            return themeIcon("equals", ":/equals.png");
         break;
     }
 
@@ -161,6 +159,9 @@ bool TableModel::setData(const QModelIndex &index, const QVariant &value, int ro
         // remark: the validity of the cell is determined by the input filter
         if (d_formula_mode)
             col_ptr->setFormula(row, value.toString());
+        else if (!col_ptr->isInvalid(row)
+                 && value.toString() == index.data(Qt::EditRole).toString())
+            return true; // only opened: the digits that are not shown stay
         else
             col_ptr->asStringColumn()->setTextAt(row, value.toString());
         return true;

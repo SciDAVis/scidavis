@@ -30,6 +30,7 @@
 #define DATASETDIALOG_H
 
 #include <QDialog>
+#include <QPointer>
 
 class QGroupBox;
 class QPushButton;
@@ -67,7 +68,7 @@ signals:
 private:
     QString operation;
     QString windowTitle;
-    Graph *d_graph;
+    QPointer<Graph> d_graph;
 };
 
 #endif

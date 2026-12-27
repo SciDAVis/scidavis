@@ -1,0 +1,22 @@
+{
+ "Error propagation": "Распространение погрешностей",
+ "Formula": "Формула",
+ "Use any names for the variables: U/I, m*g*sin(alpha), 4*pi^2*L/T^2. ln and log are natural, log10 is decimal.": "Имена переменных любые: U/I, m*g*sin(alpha), 4*pi^2*L/T^2. ln и log натуральные, log10 десятичный.",
+ "Variable": "Переменная",
+ "Value: column": "Значение: столбец",
+ "or a number": "или число",
+ "Error: column": "Погрешность: столбец",
+ "or a number / %": "или число / %",
+ "Derivatives (small errors)": "Производные (малые погрешности)",
+ "Monte Carlo (large errors)": "Монте-Карло (большие погрешности)",
+ "Method": "Метод",
+ "Name of the new column": "Имя нового столбца",
+ "Add columns": "Добавить столбцы",
+ "There is no table.": "Нет таблицы.",
+ "Choose a column or a number for %s.": "Выберите столбец или число для %s.",
+ "First rows: ": "Первые строки: ",
+ "No complete rows.": "Нет полных строк.",
+ "Columns %s and %s are added.": "Добавлены столбцы %s и %s.",
+ "Calculates a column by a formula together with its error (derivatives or Monte Carlo) and checks the units": "Вычисляет столбец по формуле вместе с погрешностью (через производные или Монте-Карло) и проверяет единицы",
+ "Error propagation...": "Распространение погрешностей..."
+}

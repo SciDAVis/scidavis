@@ -29,6 +29,9 @@
 #include "ApplicationWindow.h"
 #include "PlotDialog.h"
 #include "ColorButton.h"
+#include "Grid.h"
+#include "Graph.h"
+#include "Plot.h"
 #include "PenWidget.h"
 #include "PatternBox.h"
 #include "SymbolBox.h"
@@ -45,8 +48,13 @@
 #include "QStringStdString.h"
 #include "core/column/Column.h"
 
+#include <QSignalBlocker>
 #include <QTreeWidget>
 #include <QLineEdit>
+#include "ScaleDraw.h"
+#include <qwt_scale_widget.h>
+#include <qwt_scale_engine.h>
+#include <qwt_scale_div.h>
 #include <QLayout>
 #include <QSpinBox>
 #include <QCheckBox>
@@ -59,12 +67,18 @@
 #include <QWidgetList>
 #include <QFileDialog>
 #include <QGroupBox>
-#include <QFontDialog>
+#include "SavedFont.h"
 #include <QShortcut>
 #include <QKeySequence>
 #include <QDoubleSpinBox>
 #include <QMenu>
 #include <QDateTime>
+
+//! The line of the tree as a layer; nullptr for a curve (a wrong cast here crashed the program)
+static LayerItem *asLayer(QTreeWidgetItem *item)
+{
+    return item && item->type() == LayerItem::LayerTreeItem ? static_cast<LayerItem *>(item) : nullptr;
+}
 
 PlotDialog::PlotDialog(bool showExtended, QWidget *parent, Qt::WindowFlags fl)
     : QDialog(parent, fl), d_ml(0)
@@ -104,6 +118,8 @@ PlotDialog::PlotDialog(bool showExtended, QWidget *parent, Qt::WindowFlags fl)
     initPiePage();
     initLayerPage();
     initFontsPage();
+    initGridPage();
+    initAxisPage();
     initPrintPage();
 
     clearTabWidget();
@@ -196,13 +212,8 @@ void PlotDialog::showPlotAssociations(QTreeWidgetItem *item, int)
         app->showFunctionDialog(((CurveTreeItem *)item)->graph(),
                                 ((CurveTreeItem *)item)->plotItemIndex());
     } else {
-#if QT_VERSION >= 0x050000
         close();
-#endif
         app->showPlotAssociations(((CurveTreeItem *)item)->plotItemIndex());
-#if QT_VERSION < 0x050000
-        close();
-#endif
     }
 }
 
@@ -219,9 +230,7 @@ void PlotDialog::editCurve()
     int index = item->plotItemIndex();
     int curveType = ((PlotCurve *)item->plotItem())->type();
 
-#if QT_VERSION >= 0x050000
     close();
-#endif
 
     if (app) {
         if (curveType == Graph::Function)
@@ -230,9 +239,6 @@ void PlotDialog::editCurve()
             app->showPlotAssociations(index);
     }
 
-#if QT_VERSION < 0x050000
-    close();
-#endif
 }
 
 void PlotDialog::changePlotType(int new_curve_type)
@@ -252,11 +258,14 @@ void PlotDialog::changePlotType(int new_curve_type)
         || old_curve_type == Graph::GrayMap)
         clearTabWidget();
     else if (old_curve_type == Graph::VectXYAM || old_curve_type == Graph::VectXYXY) {
+        const Graph::CurveType type = new_curve_type ? Graph::VectXYAM : Graph::VectXYXY; // the line of the box
+        if (type == old_curve_type)
+            return;
         clearTabWidget();
-        insertTabs(old_curve_type);
+        insertTabs(type);
 
-        graph->setCurveType(item->plotItemIndex(), (Graph::CurveType)new_curve_type);
-        customVectorsPage(new_curve_type);
+        graph->setCurveType(item->plotItemIndex(), type);
+        customVectorsPage(type == Graph::VectXYAM);
     } else {
         clearTabWidget();
         insertTabs(new_curve_type);
@@ -372,6 +381,195 @@ void PlotDialog::initLayerPage()
     connect(boxBackgroundColor, SIGNAL(changed(QColor)), this, SLOT(pickBackgroundColor(QColor)));
     connect(boxCanvasColor, SIGNAL(changed(QColor)), this, SLOT(pickCanvasColor(QColor)));
     connect(boxBorderWidth, SIGNAL(valueChanged(int)), this, SLOT(updateBorder(int)));
+}
+
+void PlotDialog::initGridPage()
+{
+    gridPage = new QWidget();
+    QVBoxLayout *vl = new QVBoxLayout(gridPage);
+    auto group = [&](const QString &title, QCheckBox *&cx, QCheckBox *&cy, ColorButton *&col,
+                     QComboBox *&sty, QDoubleSpinBox *&wid) {
+        QGroupBox *box = new QGroupBox(title);
+        QGridLayout *gl = new QGridLayout(box);
+        cx = new QCheckBox(tr("Vertical lines (X axis)"));
+        cy = new QCheckBox(tr("Horizontal lines (Y axis)"));
+        gl->addWidget(cx, 0, 0);
+        gl->addWidget(cy, 1, 0);
+        gl->addWidget(new QLabel(tr("Color")), 0, 1);
+        col = new ColorButton();
+        gl->addWidget(col, 0, 2);
+        gl->addWidget(new QLabel(tr("Line type")), 1, 1);
+        sty = new QComboBox();
+        sty->addItems({ tr("Solid"), tr("Dashed"), tr("Dotted"), tr("Dash-dotted"),
+                        tr("Dash-dot-dotted") });
+        gl->addWidget(sty, 1, 2);
+        gl->addWidget(new QLabel(tr("Width")), 2, 1);
+        wid = new QDoubleSpinBox();
+        wid->setRange(0.1, 10);
+        wid->setSingleStep(0.1);
+        gl->addWidget(wid, 2, 2);
+        gl->setColumnStretch(0, 1);
+        vl->addWidget(box);
+        connect(cx, SIGNAL(toggled(bool)), this, SLOT(applyGrid()));
+        connect(cy, SIGNAL(toggled(bool)), this, SLOT(applyGrid()));
+        connect(col, SIGNAL(changed(QColor)), this, SLOT(applyGrid()));
+        connect(sty, SIGNAL(currentIndexChanged(int)), this, SLOT(applyGrid()));
+        connect(wid, SIGNAL(valueChanged(double)), this, SLOT(applyGrid()));
+    };
+    group(tr("Major grid"), gridMajX, gridMajY, gridMajColor, gridMajStyle, gridMajWidth);
+    group(tr("Minor grid"), gridMinX, gridMinY, gridMinColor, gridMinStyle, gridMinWidth);
+    gridAllLayers = new QCheckBox(tr("Apply to all layers"));
+    vl->addWidget(gridAllLayers);
+    vl->addStretch(1);
+}
+
+// QwtPlot axis ids in display order: left, bottom, right, top
+static const int kAxisIds[4] = { QwtPlot::yLeft, QwtPlot::xBottom, QwtPlot::yRight,
+                                 QwtPlot::xTop };
+
+void PlotDialog::initAxisPage()
+{
+    axisPage = new QWidget();
+    QVBoxLayout *vl = new QVBoxLayout(axisPage);
+    QGroupBox *box = new QGroupBox(tr("Axes"));
+    QGridLayout *gl = new QGridLayout(box);
+    const QStringList heads = { tr("Axis"), tr("From"), tr("To"), tr("Major ticks"),
+                                tr("Minor ticks"), tr("Color") };
+    for (int c = 0; c < heads.size(); ++c)
+        gl->addWidget(new QLabel(heads[c]), 0, c + (c > 0 ? 0 : 0));
+    const QStringList names = { tr("Left"), tr("Bottom"), tr("Right"), tr("Top") };
+    const QStringList kinds = { tr("None"), tr("Out"), tr("Both"), tr("In") };
+    for (int i = 0; i < 4; ++i) {
+        AxisRow &r = axRow[i];
+        r.show = new QCheckBox(names[i]);
+        r.from = new QLineEdit();
+        r.to = new QLineEdit();
+        r.from->setMaximumWidth(80);
+        r.to->setMaximumWidth(80);
+        r.major = new QComboBox();
+        r.minor = new QComboBox();
+        r.major->addItems(kinds);
+        r.minor->addItems(kinds);
+        r.color = new ColorButton();
+        gl->addWidget(r.show, i + 1, 0);
+        gl->addWidget(r.from, i + 1, 1);
+        gl->addWidget(r.to, i + 1, 2);
+        gl->addWidget(r.major, i + 1, 3);
+        gl->addWidget(r.minor, i + 1, 4);
+        gl->addWidget(r.color, i + 1, 5);
+        connect(r.show, SIGNAL(toggled(bool)), this, SLOT(applyAxes()));
+        connect(r.from, SIGNAL(editingFinished()), this, SLOT(applyAxes()));
+        connect(r.to, SIGNAL(editingFinished()), this, SLOT(applyAxes()));
+        connect(r.major, SIGNAL(currentIndexChanged(int)), this, SLOT(applyAxes()));
+        connect(r.minor, SIGNAL(currentIndexChanged(int)), this, SLOT(applyAxes()));
+        connect(r.color, SIGNAL(changed(QColor)), this, SLOT(applyAxes()));
+    }
+    vl->addWidget(box);
+    QGroupBox *box2 = new QGroupBox(tr("Ticks and lines"));
+    QGridLayout *g2 = new QGridLayout(box2);
+    axMajLen = new QSpinBox();
+    axMinLen = new QSpinBox();
+    axLineWidth = new QSpinBox();
+    axMajLen->setRange(0, 40);
+    axMinLen->setRange(0, 40);
+    axLineWidth->setRange(1, 10);
+    g2->addWidget(new QLabel(tr("Major tick length")), 0, 0);
+    g2->addWidget(axMajLen, 0, 1);
+    g2->addWidget(new QLabel(tr("Minor tick length")), 1, 0);
+    g2->addWidget(axMinLen, 1, 1);
+    g2->addWidget(new QLabel(tr("Axis line width")), 2, 0);
+    g2->addWidget(axLineWidth, 2, 1);
+    g2->setColumnStretch(2, 1);
+    for (QSpinBox *s : { axMajLen, axMinLen, axLineWidth })
+        connect(s, SIGNAL(valueChanged(int)), this, SLOT(applyAxes()));
+    vl->addWidget(box2);
+    axAllLayers = new QCheckBox(tr("Apply to all layers"));
+    vl->addWidget(axAllLayers);
+    vl->addStretch(1);
+}
+
+void PlotDialog::applyAxes()
+{
+    if (privateTabWidget->currentWidget() != axisPage)
+        return;
+    QList<Graph *> targets;
+    if (axAllLayers->isChecked()) {
+        for (QWidget *w : d_ml->graphPtrs())
+            if (Graph *g = qobject_cast<Graph *>(w))
+                targets << g;
+    } else if (LayerItem *item = asLayer(listBox->currentItem())) {
+        if (item->graph())
+            targets << item->graph();
+    }
+    for (Graph *g : targets) {
+        Plot *p = g->plotWidget();
+        for (int i = 0; i < 4; ++i) {
+            const int ax = kAxisIds[i];
+            const AxisRow &r = axRow[i];
+            g->enableAxis(ax, r.show->isChecked());
+            if (!r.show->isChecked())
+                continue;
+            if (ScaleDraw *sd = dynamic_cast<ScaleDraw *>(p->axisScaleDraw(ax))) {
+                sd->setMajorTicksStyle(ScaleDraw::TicksStyle(r.major->currentIndex()));
+                sd->setMinorTicksStyle(ScaleDraw::TicksStyle(r.minor->currentIndex()));
+                sd->enableComponent(QwtAbstractScaleDraw::Ticks,
+                                    r.major->currentIndex() || r.minor->currentIndex());
+            }
+            if (QwtScaleWidget *sw = p->axisWidget(ax)) {
+                QPalette pal = sw->palette();
+                pal.setColor(QPalette::WindowText, r.color->color());
+                sw->setPalette(pal);
+            }
+            bool ok1, ok2;
+            const double a = r.from->text().toDouble(&ok1), b = r.to->text().toDouble(&ok2);
+            if (ok1 && ok2 && a != b) {
+                const QwtScaleDiv *d = &p->axisScaleDiv(ax);
+                if (!d || qAbs(d->lowerBound() - a) > 1e-12 * qMax(1.0, qAbs(a))
+                    || qAbs(d->upperBound() - b) > 1e-12 * qMax(1.0, qAbs(b))) {
+                    const bool log = isLogEngine(p->axisScaleEngine(ax));
+                    if (!log || (a > 0 && b > 0))
+                        g->setScale(ax, qMin(a, b), qMax(a, b), g->axisStep(ax),
+                                    p->axisMaxMajor(ax), p->axisMaxMinor(ax), log ? 1 : 0, a > b);
+                }
+            }
+        }
+        g->setTicksLength(axMinLen->value(), axMajLen->value());
+        g->setAxesLinewidth(axLineWidth->value());
+        p->replot();
+    }
+    d_ml->notifyChanges();
+}
+
+void PlotDialog::applyGrid()
+{
+    if (privateTabWidget->currentWidget() != gridPage)
+        return;
+    QList<Graph *> targets;
+    if (gridAllLayers->isChecked()) {
+        for (QWidget *w : d_ml->graphPtrs())
+            if (Graph *g = qobject_cast<Graph *>(w))
+                targets << g;
+    } else if (LayerItem *item = asLayer(listBox->currentItem())) {
+        if (item->graph())
+            targets << item->graph();
+    }
+    const QPen maj(gridMajColor->color(), gridMajWidth->value(),
+                   Qt::PenStyle(gridMajStyle->currentIndex() + 1));
+    const QPen min(gridMinColor->color(), gridMinWidth->value(),
+                   Qt::PenStyle(gridMinStyle->currentIndex() + 1));
+    for (Graph *g : targets) {
+        Grid *grid = g->plotWidget()->grid();
+        grid->enableX(gridMajX->isChecked());
+        grid->enableY(gridMajY->isChecked());
+        grid->enableXMin(gridMinX->isChecked());
+        grid->enableYMin(gridMinY->isChecked());
+        grid->setMajPenX(maj);
+        grid->setMajPenY(maj);
+        grid->setMinPenX(min);
+        grid->setMinPenY(min);
+        g->plotWidget()->replot();
+    }
+    d_ml->notifyChanges();
 }
 
 void PlotDialog::initPiePage()
@@ -1004,6 +1202,8 @@ void PlotDialog::setMultiLayer(MultiLayer *ml)
         return;
 
     d_ml = ml;
+    // the dialog has nothing to work with once the graph window or one of its layers is deleted
+    connect(ml, &QObject::destroyed, this, &QWidget::close);
     boxScaleLayers->setChecked(d_ml->scaleLayersOnPrint());
     boxPrintCrops->setChecked(d_ml->printCropmarksEnabled());
 
@@ -1018,6 +1218,8 @@ void PlotDialog::setMultiLayer(MultiLayer *ml)
         if (!g)
             continue;
 
+        connect(g, &QObject::destroyed, this, &QWidget::close);
+        connect(g, &Graph::curveRemoved, this, &PlotDialog::dropRemovedCurves);
         LayerItem *layer = new LayerItem(g, item, tr("Layer") + QString::number(i + 1));
         item->addChild(layer);
 
@@ -1084,7 +1286,7 @@ void PlotDialog::showStatistics()
     }
 
     QDateTime dt = QDateTime::currentDateTime();
-    QString info = QLocale().toString(dt) + "\t" + tr("Histogram and Probabilities for") + " "
+    QString info = ApplicationWindow::localizedDateTime(dt) + "\t" + tr("Histogram and Probabilities for") + " "
             + h->title().text() + "\n";
     info += tr("Mean") + " = " + QString::number(h->mean()) + "\t";
     info += tr("Standard Deviation") + " = " + QString::number(h->standardDeviation()) + "\n";
@@ -1138,14 +1340,21 @@ void PlotDialog::removeSelectedCurve()
 
     Graph *graph = item->graph();
     if (graph) {
-        graph->removeCurve(item->plotItemIndex());
+        graph->removeCurve(item->plotItemIndex()); // dropRemovedCurves() deletes the item
         graph->updatePlot();
-
-        int index = item->parent()->indexOfChild(item);
-        QTreeWidgetItem *it = item->parent()->takeChild(index);
-        if (it)
-            delete it;
     }
+}
+
+void PlotDialog::dropRemovedCurves()
+{
+    QList<QTreeWidgetItem *> gone;
+    for (QTreeWidgetItemIterator i(listBox); *i; ++i)
+        if ((*i)->type() == CurveTreeItem::PlotCurveTreeItem
+            && static_cast<CurveTreeItem *>(*i)->plotItemIndex() < 0)
+            gone << *i;
+    if (gone.contains(listBox->currentItem()))
+        listBox->setCurrentItem(listBox->currentItem()->parent());
+    qDeleteAll(gone);
 }
 
 void PlotDialog::changeErrorBarsPlus()
@@ -1272,6 +1481,8 @@ void PlotDialog::updateTabWindow(QTreeWidgetItem *currentItem, QTreeWidgetItem *
         if (previousItem->type() != LayerItem::LayerTreeItem) {
             clearTabWidget();
             privateTabWidget->addTab(layerPage, tr("Layer"));
+            privateTabWidget->addTab(gridPage, tr("Grid"));
+            privateTabWidget->addTab(axisPage, tr("Axes"));
             privateTabWidget->setCurrentIndex(privateTabWidget->indexOf(layerPage));
         }
         setActiveLayer((LayerItem *)currentItem);
@@ -1358,6 +1569,8 @@ void PlotDialog::clearTabWidget()
     privateTabWidget->removeTab(privateTabWidget->indexOf(piePage));
 
     privateTabWidget->removeTab(privateTabWidget->indexOf(layerPage));
+    privateTabWidget->removeTab(privateTabWidget->indexOf(gridPage));
+    privateTabWidget->removeTab(privateTabWidget->indexOf(axisPage));
     privateTabWidget->removeTab(privateTabWidget->indexOf(fontsPage));
     privateTabWidget->removeTab(privateTabWidget->indexOf(printPage));
 }
@@ -1419,7 +1632,7 @@ int PlotDialog::setPlotType(CurveTreeItem *item)
             if (!c)
                 return -1;
 
-            QwtSymbol s = c->symbol();
+            Symbol s = curveSymbol(c);
             if (s.style() == QwtSymbol::NoSymbol) {
                 boxPlotType->setCurrentIndex(0);
                 return Graph::Line;
@@ -1463,12 +1676,61 @@ void PlotDialog::setActiveLayer(LayerItem *item)
     boxBackgroundColor->setEnabled(c.alpha());
     boxBackgroundColor->setColor(c);
 
-    c = p->canvasBackground();
+    c = p->canvasBackground().color();
     boxCanvasTransparency->setValue(c.alpha());
     boxCanvasColor->setEnabled(c.alpha());
     boxCanvasColor->setColor(c);
 
     boxAntialiasing->setChecked(g->antialiasing());
+
+    {   // grid page: show the state of this layer without triggering applyGrid()
+        Grid *grid = p->grid();
+        const QList<QObject *> ctl = { gridMajX, gridMajY, gridMinX, gridMinY, gridMajColor,
+                                       gridMinColor, gridMajStyle, gridMinStyle, gridMajWidth,
+                                       gridMinWidth };
+        for (QObject *o : ctl)
+            o->blockSignals(true);
+        gridMajX->setChecked(grid->xEnabled());
+        gridMajY->setChecked(grid->yEnabled());
+        gridMinX->setChecked(grid->xMinEnabled());
+        gridMinY->setChecked(grid->yMinEnabled());
+        gridMajColor->setColor(grid->majPenX().color());
+        gridMinColor->setColor(grid->minPenX().color());
+        gridMajStyle->setCurrentIndex(qBound(1, int(grid->majPenX().style()), 5) - 1);
+        gridMinStyle->setCurrentIndex(qBound(1, int(grid->minPenX().style()), 5) - 1);
+        gridMajWidth->setValue(grid->majPenX().widthF());
+        gridMinWidth->setValue(grid->minPenX().widthF());
+        for (QObject *o : ctl)
+            o->blockSignals(false);
+    }
+
+    {   // axes page: show this layer's state without triggering applyAxes()
+        QList<QObject *> ctl = { axMajLen, axMinLen, axLineWidth };
+        for (int i = 0; i < 4; ++i)
+            ctl << axRow[i].show << axRow[i].from << axRow[i].to << axRow[i].major
+                << axRow[i].minor << axRow[i].color;
+        for (QObject *o : ctl)
+            o->blockSignals(true);
+        for (int i = 0; i < 4; ++i) {
+            const int ax = kAxisIds[i];
+            AxisRow &r = axRow[i];
+            r.show->setChecked(p->axisEnabled(ax));
+            if (const QwtScaleDiv *d = &p->axisScaleDiv(ax)) {
+                r.from->setText(QString::number(d->lowerBound(), 'g', 10));
+                r.to->setText(QString::number(d->upperBound(), 'g', 10));
+            }
+            if (ScaleDraw *sd = dynamic_cast<ScaleDraw *>(p->axisScaleDraw(ax))) {
+                r.major->setCurrentIndex(sd->majorTicksStyle());
+                r.minor->setCurrentIndex(sd->minorTicksStyle());
+            }
+            r.color->setColor(g->axisColor(ax));
+        }
+        axMajLen->setValue(g->majorTickLength());
+        axMinLen->setValue(g->minorTickLength());
+        axLineWidth->setValue(p->axesLinewidth());
+        for (QObject *o : ctl)
+            o->blockSignals(false);
+    }
 
     boxBackgroundTransparency->blockSignals(false);
     boxCanvasTransparency->blockSignals(false);
@@ -1496,7 +1758,7 @@ void PlotDialog::setActiveCurve(CurveTreeItem *item)
         boxPieLineWidth->setValue(pie->pen().width());
         boxPieLineColor->setColor(pie->pen().color());
         setPiePenStyle(pie->pen().style());
-        boxFirstColor->setColor(pie->firstColor());
+        boxFirstColor->setColor(ColorButton::color(pie->firstColor()));
         return;
     }
 
@@ -1513,8 +1775,8 @@ void PlotDialog::setActiveCurve(CurveTreeItem *item)
         defaultScaleBox->setChecked(sp->colorMapPolicy() == Spectrogram::Default);
         customScaleBox->setChecked(sp->colorMapPolicy() == Spectrogram::Custom);
 
-        colorMapEditor->setRange(sp->data().range().minValue(), sp->data().range().maxValue());
-        colorMapEditor->setColorMap((const QwtLinearColorMap &)sp->colorMap());
+        colorMapEditor->setRange(sp->data()->interval(Qt::ZAxis).minValue(), sp->data()->interval(Qt::ZAxis).maxValue());
+        colorMapEditor->setColorMap(sp->linearColorMap());
 
         levelsGroupBox->setChecked(sp->testDisplayMode(QwtPlotSpectrogram::ContourMode));
         levelsBox->setValue(sp->levels());
@@ -1542,14 +1804,18 @@ void PlotDialog::setActiveCurve(CurveTreeItem *item)
         btnEditCurve->setText(tr("&Plot Associations..."));
 
     // line page
-    int style = c->style();
+    int style = curveStyleToInt(c->style());
     if (curveType == Graph::Spline)
         style = 5;
     else if (curveType == Graph::VerticalSteps)
         style = 6;
     boxConnect->setCurrentIndex(style);
 
-    penWidget->setPen(c->pen());
+    {
+        // shown, not changed: the signal applied the page that is still the one of the line before
+        const QSignalBlocker blocker(penWidget);
+        penWidget->setPen(c->pen());
+    }
     fillGroupBox->blockSignals(true);
     fillGroupBox->setChecked(c->brush().style() != Qt::NoBrush);
     fillGroupBox->blockSignals(false);
@@ -1557,7 +1823,7 @@ void PlotDialog::setActiveCurve(CurveTreeItem *item)
     boxPattern->setPattern(c->brush().style());
 
     // symbol page
-    const QwtSymbol s = c->symbol();
+    const Symbol s = curveSymbol(c);
     boxSymbolSize->setValue(s.size().width() / 2);
     boxSymbolStyle->setStyle(s.style());
     boxSymbolColor->setColor(s.pen().color());
@@ -1650,13 +1916,8 @@ void PlotDialog::setActiveCurve(CurveTreeItem *item)
 
 void PlotDialog::updateEndPointColumns(const QString &text)
 {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
     QStringList cols = text.split(",", Qt::SkipEmptyParts);
     QStringList aux = cols[0].split(":", Qt::SkipEmptyParts);
-#else
-    QStringList cols = text.split(",", QString::SkipEmptyParts);
-    QStringList aux = cols[0].split(":", QString::SkipEmptyParts);
-#endif
     QString table = aux[0];
     QStringList list;
     for (int i = 0; i < (int)columnNames.count(); i++) {
@@ -1667,17 +1928,26 @@ void PlotDialog::updateEndPointColumns(const QString &text)
 
     xEndBox->clear();
     xEndBox->addItems(list);
-    xEndBox->setItemText(xEndBox->currentIndex(),
-                         table + "_" + cols[2].remove("(X)").remove("(A)"));
+    // selected, not written over the first column of the list
+    xEndBox->setCurrentText(table + "_" + cols[2].remove("(X)").remove("(A)"));
 
     yEndBox->clear();
     yEndBox->addItems(list);
-    yEndBox->setItemText(yEndBox->currentIndex(),
-                         table + "_" + cols[3].remove("(Y)").remove("(M)"));
+    yEndBox->setCurrentText(table + "_" + cols[3].remove("(Y)").remove("(M)"));
 }
 
 bool PlotDialog::acceptParams()
 {
+    // Grid and Axes tabs of a layer act directly on the layer: make sure the state is applied and
+    // report success (they have no curve item, so the code below would fail and OK would not close)
+    if (privateTabWidget->currentWidget() == gridPage) {
+        applyGrid();
+        return true;
+    }
+    if (privateTabWidget->currentWidget() == axisPage) {
+        applyAxes();
+        return true;
+    }
     if (privateTabWidget->currentWidget() == fontsPage) {
         d_ml->setFonts(titleFont, axesFont, numbersFont, legendFont);
         return true;
@@ -1711,7 +1981,7 @@ bool PlotDialog::acceptParams()
     }
 
     QTreeWidgetItem *it = listBox->currentItem();
-    if (!it)
+    if (!it || it->type() != CurveTreeItem::PlotCurveTreeItem)
         return false;
 
     CurveTreeItem *item = (CurveTreeItem *)it;
@@ -1724,8 +1994,11 @@ bool PlotDialog::acceptParams()
         return false;
 
     if (privateTabWidget->currentWidget() == axesPage) {
-        plotItem->setAxis(boxXAxis->currentIndex() + 2, boxYAxis->currentIndex());
-        graph->setAutoScale();
+        const int x = boxXAxis->currentIndex() + 2, y = boxYAxis->currentIndex();
+        if (plotItem->xAxis() != x || plotItem->yAxis() != y) { // else the scales of the user stay
+            plotItem->setAxes(x, y);
+            graph->setAutoScale();
+        }
         return true;
     } else if (privateTabWidget->currentWidget() == spectrogramPage) {
         Spectrogram *sp = (Spectrogram *)plotItem;
@@ -1734,7 +2007,7 @@ bool PlotDialog::acceptParams()
 
         sp->setLevelsNumber(levelsBox->value());
         if (autoContourBox->isChecked())
-            sp->setDefaultContourPen(Qt::NoPen);
+            sp->setDefaultContourPen(QPen(Qt::NoPen));
         else
             sp->setDefaultContourPen(QPen(levelsColorBox->color(), contourWidthBox->value(),
                                           Graph::getPenStyle(boxContourStyle->currentIndex())));
@@ -1744,7 +2017,7 @@ bool PlotDialog::acceptParams()
 
         if (grayScaleBox->isChecked()) {
             sp->setGrayScale();
-            colorMapEditor->setColorMap(QwtLinearColorMap(Qt::black, Qt::white));
+            colorMapEditor->setColorMap(LinearColorMap(Qt::black, Qt::white));
         } else if (defaultScaleBox->isChecked()) {
             sp->setDefaultColorMap();
             colorMapEditor->setColorMap(Spectrogram::defaultColorMap());
@@ -1779,24 +2052,15 @@ bool PlotDialog::acceptParams()
             if (!boxFillSymbol->isChecked())
                 br = QBrush();
             QPen pen = QPen(boxSymbolColor->color(), boxPenWidth->value(), Qt::SolidLine);
-            QwtSymbol s = QwtSymbol(boxSymbolStyle->selectedSymbol(), br, pen, QSize(size, size));
+            Symbol s = QwtSymbol(boxSymbolStyle->selectedSymbol(), br, pen, QSize(size, size));
             QwtPlotCurve *curve = (QwtPlotCurve *)plotItem;
-            curve->setSymbol(s);
+            curve->setSymbol(s.clone());
         }
     } else if (privateTabWidget->currentWidget() == histogramPage) {
         QwtHistogram *h = (QwtHistogram *)plotItem;
         if (!h)
             return false;
 
-        QString text = item->text(0);
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
-        QStringList t = text.split(": ", Qt::SkipEmptyParts);
-        QStringList list = t[1].split(",", Qt::SkipEmptyParts);
-#else
-        QStringList t = text.split(": ", QString::SkipEmptyParts);
-        QStringList list = t[1].split(",", QString::SkipEmptyParts);
-#endif
-        text = t[0] + "_" + list[1].remove("(Y)");
         bool accept = validInput();
         if (accept) {
             if (h->autoBinning() == automaticBox->isChecked()
@@ -1831,32 +2095,7 @@ bool PlotDialog::acceptParams()
                                    filledHeadBox->isChecked(), vectPosBox->currentIndex(), xEndCol,
                                    yEndCol);
 
-        QString text = item->text(0);
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
-        QStringList t = text.split(": ", Qt::SkipEmptyParts);
-#else
-        QStringList t = text.split(": ", QString::SkipEmptyParts);
-#endif
-        QString table = t[0];
-
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
-        QStringList cols = t[1].split(",", Qt::SkipEmptyParts);
-#else
-        QStringList cols = t[1].split(",", QString::SkipEmptyParts);
-#endif
-        if (graph->curveType(index) == Graph::VectXYXY) {
-            xEndCol = xEndCol.remove(table + "_") + "(X)";
-            yEndCol = yEndCol.remove(table + "_") + "(Y)";
-        } else {
-            xEndCol = xEndCol.remove(table + "_") + "(A)";
-            yEndCol = yEndCol.remove(table + "_") + "(M)";
-        }
-
-        if (cols[2] != xEndCol || cols[3] != yEndCol) {
-            cols[2] = xEndCol;
-            cols[3] = yEndCol;
-            item->setText(0, table + ": " + cols.join(","));
-        }
+        item->setText(0, ((DataCurve *)plotItem)->shownAssociation());
         return true;
     } else if (privateTabWidget->currentWidget() == errorsPage) {
         graph->updateErrorBars((QwtErrorPlotCurve *)item->plotItem(), xBox->isChecked(),
@@ -1884,7 +2123,7 @@ bool PlotDialog::acceptParams()
             QBrush br = QBrush(boxPercFillColor->color(), Qt::SolidPattern);
             if (!boxFillSymbols->isChecked())
                 br = QBrush();
-            QwtSymbol s =
+            Symbol s =
                     QwtSymbol(QwtSymbol::NoSymbol, br,
                               QPen(boxEdgeColor->color(), boxEdgeWidth->value(), Qt::SolidLine),
                               QSize(size, size));
@@ -1922,7 +2161,7 @@ bool PlotDialog::validInput()
     QString from = histogramBeginBox->text();
     QString to = histogramEndBox->text();
     QString step = binSizeBox->text();
-    QRegExp nonDigit("\\D");
+    QRegularExpression nonDigit("\\D");
 
     if (histogramBeginBox->text().isEmpty()) {
         QMessageBox::critical(this, tr("Input error"), tr("Please enter a valid start limit!"));
@@ -2150,7 +2389,7 @@ void PlotDialog::updateBackgroundTransparency(int alpha)
             }
         }
     } else {
-        LayerItem *item = (LayerItem *)listBox->currentItem();
+        LayerItem *item = asLayer(listBox->currentItem());
         if (!item)
             return;
         Graph *g = item->graph();
@@ -2182,7 +2421,7 @@ void PlotDialog::updateCanvasTransparency(int alpha)
             }
         }
     } else {
-        LayerItem *item = (LayerItem *)listBox->currentItem();
+        LayerItem *item = asLayer(listBox->currentItem());
         if (!item)
             return;
         Graph *g = item->graph();
@@ -2210,7 +2449,7 @@ void PlotDialog::pickCanvasColor(QColor c)
             }
         }
     } else {
-        LayerItem *item = (LayerItem *)listBox->currentItem();
+        LayerItem *item = asLayer(listBox->currentItem());
         if (!item)
             return;
         Graph *g = item->graph();
@@ -2238,7 +2477,7 @@ void PlotDialog::pickBackgroundColor(QColor c)
             }
         }
     } else {
-        LayerItem *item = (LayerItem *)listBox->currentItem();
+        LayerItem *item = asLayer(listBox->currentItem());
         if (!item)
             return;
         Graph *g = item->graph();
@@ -2260,7 +2499,7 @@ void PlotDialog::pickBorderColor(QColor c)
                 g->setFrame(boxBorderWidth->value(), c);
         }
     } else {
-        LayerItem *item = (LayerItem *)listBox->currentItem();
+        LayerItem *item = asLayer(listBox->currentItem());
         if (!item)
             return;
         Graph *g = item->graph();
@@ -2283,7 +2522,7 @@ void PlotDialog::updateAntialiasing(bool on)
                 g->setAntialiasing(on);
         }
     } else {
-        LayerItem *item = (LayerItem *)listBox->currentItem();
+        LayerItem *item = asLayer(listBox->currentItem());
         if (!item)
             return;
         Graph *g = item->graph();
@@ -2305,7 +2544,7 @@ void PlotDialog::updateBorder(int width)
                 g->setFrame(width, boxBorderColor->color());
         }
     } else {
-        LayerItem *item = (LayerItem *)listBox->currentItem();
+        LayerItem *item = asLayer(listBox->currentItem());
         if (!item)
             return;
         Graph *g = item->graph();
@@ -2328,7 +2567,7 @@ void PlotDialog::changeMargin(int width)
                 g->setMargin(width);
         }
     } else {
-        LayerItem *item = (LayerItem *)listBox->currentItem();
+        LayerItem *item = asLayer(listBox->currentItem());
         if (!item)
             return;
         Graph *g = item->graph();
@@ -2340,7 +2579,7 @@ void PlotDialog::changeMargin(int width)
 void PlotDialog::setTitlesFont()
 {
     bool ok;
-    QFont font = QFontDialog::getFont(&ok, titleFont, this);
+    QFont font = askFont(&ok, titleFont, this);
     if (ok) {
         titleFont = font;
     } else {
@@ -2351,7 +2590,7 @@ void PlotDialog::setTitlesFont()
 void PlotDialog::setAxesLabelsFont()
 {
     bool ok;
-    QFont font = QFontDialog::getFont(&ok, axesFont, this);
+    QFont font = askFont(&ok, axesFont, this);
     if (ok) {
         axesFont = font;
     } else {
@@ -2362,7 +2601,7 @@ void PlotDialog::setAxesLabelsFont()
 void PlotDialog::setAxesNumbersFont()
 {
     bool ok;
-    QFont font = QFontDialog::getFont(&ok, numbersFont, this);
+    QFont font = askFont(&ok, numbersFont, this);
     if (ok) {
         numbersFont = font;
     } else {
@@ -2373,7 +2612,7 @@ void PlotDialog::setAxesNumbersFont()
 void PlotDialog::setLegendsFont()
 {
     bool ok;
-    QFont font = QFontDialog::getFont(&ok, legendFont, this);
+    QFont font = askFont(&ok, legendFont, this);
     if (ok) {
         legendFont = font;
     } else {
@@ -2431,11 +2670,9 @@ void LayerItem::insertCurvesList()
 
         if (it->rtti() == QwtPlotItem::Rtti_PlotCurve) {
             PlotCurve *c = (PlotCurve *)it;
-            if (c->type() != Graph::Function) {
-                QString s = ((DataCurve *)it)->plotAssociation();
-                QString table = ((DataCurve *)it)->table()->name();
-                plotAssociation = table + ": " + s.remove(table + "_");
-            } else
+            if (c->type() != Graph::Function)
+                plotAssociation = ((DataCurve *)it)->shownAssociation();
+            else
                 plotAssociation = it->title().text();
         } else
             plotAssociation = it->title().text();

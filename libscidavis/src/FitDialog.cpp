@@ -56,12 +56,41 @@
 #include <QWidgetList>
 #include <QRadioButton>
 #include <QFileDialog>
+#include <functional>
 #include <QGroupBox>
 #include <QLibrary>
 #include <QLocale>
 #include <stdio.h>
 
-#define CONFS(string) QString::number(QLocale().toDouble(string), 'g', boxPrecision->value())
+// "f" is used in "f+1", not in "exp(x)" or "f2"
+static bool containsName(const QString &expression, const QString &name)
+{
+    return !name.isEmpty()
+            && expression.contains(QRegularExpression("(?<!\\w)" + QRegularExpression::escape(name) + "(?!\\w)",
+                                                      QRegularExpression::UseUnicodePropertiesOption));
+}
+
+// A number as this computer writes it, or an expression like 2*pi; throws mu::ParserError
+static double evaluate(const QString &text)
+{
+    bool ok = false;
+    const double value = QLocale().toDouble(text.trimmed(), &ok);
+    if (ok)
+        return value;
+    MyParser parser;
+    parser.SetExpr(text);
+    return parser.Eval();
+}
+
+//! the buttons of a row get the width of the widest one
+static void equalWidths(std::initializer_list<QPushButton *> buttons)
+{
+    int w = 0;
+    for (QPushButton *b : buttons)
+        w = qMax(w, b->sizeHint().width());
+    for (QPushButton *b : buttons)
+        b->setMinimumWidth(w);
+}
 
 FitDialog::FitDialog(QWidget *parent, Qt::WindowFlags fl) : QDialog(parent, fl)
 {
@@ -104,28 +133,17 @@ void FitDialog::initFitPage()
     gl1->addWidget(lblFunction, 1, 1);
     boxFunction = new QTextEdit();
     boxFunction->setReadOnly(true);
-    QPalette palette = boxFunction->palette();
-    palette.setColor(QPalette::Active, QPalette::Base, Qt::lightGray);
-    boxFunction->setPalette(palette);
     boxFunction->setMaximumHeight(50);
     gl1->addWidget(boxFunction, 2, 1);
     gl1->addWidget(new QLabel(tr("Initial guesses")), 3, 0);
 
     boxParams = new QTableWidget();
     boxParams->setColumnCount(3);
-#if QT_VERSION >= 0x050000
     boxParams->horizontalHeader()->setSectionsClickable(false);
     boxParams->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     boxParams->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
     boxParams->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
     boxParams->verticalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
-#else
-    boxParams->horizontalHeader()->setClickable(false);
-    boxParams->horizontalHeader()->setResizeMode(0, QHeaderView::ResizeToContents);
-    boxParams->horizontalHeader()->setResizeMode(1, QHeaderView::Stretch);
-    boxParams->horizontalHeader()->setResizeMode(2, QHeaderView::ResizeToContents);
-    boxParams->verticalHeader()->setResizeMode(QHeaderView::ResizeToContents);
-#endif
     QStringList header = QStringList() << tr("Parameter") << tr("Value") << tr("Constant");
     boxParams->setHorizontalHeaderLabels(header);
     boxParams->verticalHeader()->hide();
@@ -196,14 +214,15 @@ void FitDialog::initFitPage()
     hbox3->addWidget(buttonEdit);
     btnDeleteFitCurves = new QPushButton(tr("&Delete Fit Curves"));
     hbox3->addWidget(btnDeleteFitCurves);
+    buttonAdvanced = new QPushButton(tr("Custom &Output >>"));
+    hbox3->addWidget(buttonAdvanced);
+    hbox3->addStretch(); // the working buttons on the left, the main action and Close on the right
     buttonOk = new QPushButton(tr("&Fit"));
     buttonOk->setDefault(true);
     hbox3->addWidget(buttonOk);
     buttonCancel1 = new QPushButton(tr("&Close"));
     hbox3->addWidget(buttonCancel1);
-    buttonAdvanced = new QPushButton(tr("Custom &Output >>"));
-    hbox3->addWidget(buttonAdvanced);
-    hbox3->addStretch();
+    equalWidths({ buttonEdit, btnDeleteFitCurves, buttonAdvanced, buttonOk, buttonCancel1 });
 
     QVBoxLayout *vbox1 = new QVBoxLayout();
     vbox1->addWidget(gb1);
@@ -215,7 +234,7 @@ void FitDialog::initFitPage()
     fitPage->setLayout(vbox1);
     tw->addWidget(fitPage);
 
-    connect(boxCurve, SIGNAL(activated(const QString &)), this,
+    connect(boxCurve, SIGNAL(textActivated(const QString &)), this,
             SLOT(activateCurve(const QString &)));
     connect(buttonOk, SIGNAL(clicked()), this, SLOT(accept()));
     connect(buttonCancel1, SIGNAL(clicked()), this, SLOT(close()));
@@ -301,11 +320,12 @@ void FitDialog::initEditPage()
     vbox1->addWidget(btnAddName);
     buttonClear = new QPushButton(tr("Rese&t"));
     vbox1->addWidget(buttonClear);
+    vbox1->addStretch();
+    btnContinue = new QPushButton(tr("&Fit >>"));
+    btnContinue->setDefault(true);
+    vbox1->addWidget(btnContinue);
     buttonCancel2 = new QPushButton(tr("&Close"));
     vbox1->addWidget(buttonCancel2);
-    btnContinue = new QPushButton(tr("&Fit >>"));
-    vbox1->addWidget(btnContinue);
-    vbox1->addStretch();
 
     QHBoxLayout *hbox2 = new QHBoxLayout();
     hbox2->addWidget(editBox);
@@ -414,9 +434,10 @@ void FitDialog::initAdvancedPage()
     connect(btnApply, SIGNAL(clicked()), this, SLOT(applyChanges()));
     hbox1->addWidget(btnApply);
 
+    hbox1->addStretch();
     buttonCancel3 = new QPushButton(tr("&Close"));
     hbox1->addWidget(buttonCancel3);
-    hbox1->addStretch();
+    equalWidths({ btnBack, btnApply, buttonCancel3 });
 
     QVBoxLayout *vbox1 = new QVBoxLayout();
     vbox1->addWidget(gb1);
@@ -528,8 +549,8 @@ void FitDialog::activateCurve(const QString &curveName)
 
     double start, end;
     d_graph->range(d_graph->curveIndex(curveName), start, end);
-    boxFrom->setText(QLocale().toString(qMin(start, end), 'g', 15));
-    boxTo->setText(QLocale().toString(qMax(start, end), 'g', 15));
+    boxFrom->setText(QLocale().toString(qMin(start, end), 'g', QLocale::FloatingPointShortest));
+    boxTo->setText(QLocale().toString(qMax(start, end), 'g', QLocale::FloatingPointShortest));
 }
 
 void FitDialog::saveUserFunction()
@@ -544,7 +565,7 @@ void FitDialog::saveUserFunction()
                               tr("Please enter a function name!"));
         boxName->setFocus();
         return;
-    } else if (boxParam->text().remove(QRegExp("[,;\\s]")).isEmpty()) {
+    } else if (boxParam->text().remove(QRegularExpression("[,;\\s]")).isEmpty()) {
         QMessageBox::critical(this, tr("Input function error"),
                               tr("Please enter at least one parameter name!"));
         boxParam->setFocus();
@@ -559,7 +580,7 @@ void FitDialog::saveUserFunction()
         editBox->setFocus();
         return;
     }
-    if (editBox->toPlainText().contains(boxName->text())) {
+    if (containsName(editBox->toPlainText(), boxName->text())) {
         QMessageBox::critical(this, tr("Input function error"),
                               tr("You can't define functions recursively!"));
         editBox->setFocus();
@@ -603,13 +624,10 @@ void FitDialog::removeUserFunction()
         explainBox->setText(QString());
 
         int index = d_user_function_names.indexOf(name);
-        d_user_function_names.removeAll(name);
-
-        QString f = d_user_functions[index];
-        d_user_functions.removeAll(f);
-
-        f = d_user_function_params[index];
-        d_user_function_params.removeAll(f);
+        // by the index: other functions may have the same parameters
+        d_user_function_names.removeAt(index);
+        d_user_functions.removeAt(index);
+        d_user_function_params.removeAt(index);
 
         funcBox->clear();
         funcBox->addItems(d_user_function_names);
@@ -629,11 +647,7 @@ void FitDialog::showFitPage()
     int param_table_rows = boxParams->rowCount();
 
     QString par = boxParam->text().simplified();
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
-    QStringList paramList = par.split(QRegExp("[,;]+[\\s]*"), Qt::SkipEmptyParts);
-#else
-    QStringList paramList = par.split(QRegExp("[,;]+[\\s]*"), QString::SkipEmptyParts);
-#endif
+    QStringList paramList = par.split(QRegularExpression("[,;]+[\\s]*"), Qt::SkipEmptyParts);
     int parameters = paramList.count();
     boxParams->setRowCount(parameters);
     boxParams->hideColumn(2);
@@ -642,11 +656,14 @@ void FitDialog::showFitPage()
         parameters = 7;
     boxParams->setMinimumHeight(4 + (parameters + 1) * boxParams->horizontalHeader()->height());
 
+    const bool dark = boxParams->palette().color(QPalette::Base).lightness() < 128;
+    const QBrush paramBg = boxParams->palette().alternateBase();
+    const QBrush paramFg(dark ? QColor(240, 128, 128) : QColor(Qt::darkRed));
     for (int i = param_table_rows; i < paramList.count(); i++) {
         QTableWidgetItem *it = new QTableWidgetItem(paramList[i]);
         it->setFlags(Qt::ItemFlags(Qt::NoItemFlags));
-        it->setBackground(QBrush(Qt::lightGray));
-        it->setForeground(QBrush(Qt::darkRed));
+        it->setBackground(paramBg);
+        it->setForeground(paramFg);
         QFont font = it->font();
         font.setBold(true);
         it->setFont(font);
@@ -668,7 +685,7 @@ void FitDialog::showFitPage()
         for (int i = 0; i < boxParams->rowCount(); i++) {
             QTableWidgetItem *it = new QTableWidgetItem();
             it->setFlags(Qt::ItemFlags(Qt::NoItemFlags));
-            it->setBackground(QBrush(Qt::lightGray));
+            it->setBackground(paramBg);
             boxParams->setItem(i, 2, it);
 
             QCheckBox *cb = new QCheckBox();
@@ -943,6 +960,10 @@ void FitDialog::showExpression(int function)
     if (function < 0)
         return;
 
+    // choosing a function in the list means that it is the one to fit with
+    if (sender() == funcBox && categoryBox->currentRow() != 2 && !boxUseBuiltIn->isChecked())
+        boxUseBuiltIn->setChecked(true);
+
     if (categoryBox->currentRow() == 2) {
         explainBox->setText(MyParser::explainFunction(function));
     } else if (categoryBox->currentRow() == 1) {
@@ -973,8 +994,7 @@ void FitDialog::showExpression(int function)
         setFunction(boxUseBuiltIn->isChecked());
     } else if (categoryBox->currentRow() == 0) {
         if (d_user_functions.size() > function) {
-            QStringList l = d_user_functions[function].split("=");
-            explainBox->setText(l[1]);
+            explainBox->setText(d_user_functions[function].section('=', 1)); // "==" can be in the formula
         } else
             explainBox->clear();
         setFunction(boxUseBuiltIn->isChecked());
@@ -1020,7 +1040,8 @@ void FitDialog::accept()
                 this, tr("Warning"),
                 tr("The curve <b> %1 </b> doesn't exist anymore! Operation aborted!").arg(curve));
         boxCurve->clear();
-        boxCurve->addItems(curvesList);
+        boxCurve->addItems(d_graph->analysableCurvesList());
+        activateCurve(boxCurve->currentText());
         return;
     }
 
@@ -1032,9 +1053,7 @@ void FitDialog::accept()
     QString tolerance = boxTolerance->text().toLower();
     double start, end, eps;
     try {
-        MyParser parser;
-        parser.SetExpr(CONFS(from));
-        start = parser.Eval();
+        start = evaluate(from);
     } catch (mu::ParserError &e) {
         QMessageBox::critical(this, tr("Start limit error"), QStringFromString(e.GetMsg()));
         boxFrom->setFocus();
@@ -1042,9 +1061,7 @@ void FitDialog::accept()
     }
 
     try {
-        MyParser parser;
-        parser.SetExpr(CONFS(to));
-        end = parser.Eval();
+        end = evaluate(to);
     } catch (mu::ParserError &e) {
         QMessageBox::critical(this, tr("End limit error"), QStringFromString(e.GetMsg()));
         boxTo->setFocus();
@@ -1059,9 +1076,7 @@ void FitDialog::accept()
     }
 
     try {
-        MyParser parser;
-        parser.SetExpr(CONFS(tolerance));
-        eps = parser.Eval();
+        eps = evaluate(tolerance);
     } catch (mu::ParserError &e) {
         QMessageBox::critical(0, tr("Tolerance input error"), QStringFromString(e.GetMsg()));
         boxTolerance->setFocus();
@@ -1089,42 +1104,41 @@ void FitDialog::accept()
     double *paramsInit = new double[n];
     QString formula;
 
-    // recursively define variables for user functions used in formula
-    bool found_uf;
-    do {
-        found_uf = false;
-        for (i = 0; i < d_user_function_names.count(); i++)
-            if (boxFunction->toPlainText().contains(d_user_function_names[i])) {
-                QStringList l = d_user_functions[i].split("=");
-                formula += QString("%1=%2\n").arg(d_user_function_names[i]).arg(l[1]);
-                found_uf = true;
-            }
-    } while (found_uf);
+    // define variables for the user functions and built-in functions used in the formula, each before
+    // the one that uses it
+    QStringList defined;
+    std::function<void(const QString &)> define = [&](const QString &text) {
+        auto one = [&](const QString &name, const QString &expression) {
+            if (defined.contains(name) || !containsName(text, name))
+                return;
+            defined << name;
+            define(expression);
+            formula += name + "=" + expression + "\n";
+        };
+        for (int k = 0; k < d_user_function_names.count(); k++)
+            one(d_user_function_names[k], d_user_functions[k].section("=", 1));
+        for (int k = 0; k < d_built_in_function_names.count() && k < d_built_in_functions.count(); k++)
+            one(d_built_in_function_names[k], d_built_in_functions[k]);
+    };
+    define(boxFunction->toPlainText());
     formula += boxFunction->toPlainText();
-
-    // define variables for builtin functions used in formula
-    for (i = 0; i < d_built_in_function_names.count(); i++)
-        if (formula.contains(d_built_in_function_names[i]))
-            formula.prepend(QString("%1=%2\n")
-                                    .arg(d_built_in_function_names[i])
-                                    .arg(d_built_in_functions[i]));
 
     if (!boxParams->isColumnHidden(2)) {
         int j = 0;
         for (i = 0; i < rows; i++) {
             QCheckBox *cb = (QCheckBox *)boxParams->cellWidget(i, 2);
             if (!cb->isChecked()) {
-                paramsInit[j] = QLocale().toDouble(boxParams->item(i, 1)->text());
+                paramsInit[j] = evaluate(boxParams->item(i, 1)->text());
                 parameters << boxParams->item(i, 0)->text();
                 j++;
             } else
                 formula.prepend(QString("%1=%2\n")
                                         .arg(boxParams->item(i, 0)->text())
-                                        .arg(CONFS(boxParams->item(i, 1)->text())));
+                                        .arg(QString::number(evaluate(boxParams->item(i, 1)->text()), 'g', 17)));
         }
     } else {
         for (i = 0; i < n; i++) {
-            paramsInit[i] = QLocale().toDouble(boxParams->item(i, 1)->text());
+            paramsInit[i] = evaluate(boxParams->item(i, 1)->text());
             parameters << boxParams->item(i, 0)->text();
         }
     }
@@ -1141,7 +1155,9 @@ void FitDialog::accept()
     else if (boxUseBuiltIn->isChecked() && categoryBox->currentRow() == 3) {
         d_fitter = new PluginFit(app, d_graph);
         if (!((PluginFit *)d_fitter)->load(d_plugin_files_list[funcBox->currentRow()])) {
+            delete d_fitter;
             d_fitter = 0;
+            delete[] paramsInit;
             return;
         }
         d_fitter->setInitialGuesses(paramsInit);
@@ -1176,6 +1192,8 @@ void FitDialog::accept()
 
     d_fitter->fit();
     auto res = d_fitter->results();
+    if (int(res.size()) < n) // no fit, there was a message
+        return;
     if (!boxParams->isColumnHidden(2)) {
         int j = 0;
         for (i = 0; i < rows; i++) {
@@ -1243,9 +1261,7 @@ bool FitDialog::validInitialValues()
         }
 
         try {
-            MyParser parser;
-            parser.SetExpr(CONFS(boxParams->item(i, 1)->text()));
-            parser.Eval();
+            evaluate(boxParams->item(i, 1)->text());
         } catch (mu::ParserError &e) {
             QMessageBox::critical(0, tr("Start limit error"), QStringFromString(e.GetMsg()));
             boxParams->setCurrentCell(i, 1);
@@ -1259,8 +1275,8 @@ void FitDialog::changeDataRange()
 {
     double start = d_graph->selectedXStartValue();
     double end = d_graph->selectedXEndValue();
-    boxFrom->setText(QString::number(qMin(start, end), 'g', 15));
-    boxTo->setText(QString::number(qMax(start, end), 'g', 15));
+    boxFrom->setText(QLocale().toString(qMin(start, end), 'g', 15));
+    boxTo->setText(QLocale().toString(qMax(start, end), 'g', 15));
 }
 
 void FitDialog::setSrcTables(QList<MyWidget *> *tables)
@@ -1276,13 +1292,8 @@ void FitDialog::setSrcTables(QList<MyWidget *> *tables)
     foreach (QWidget *i, *d_src_table)
         tableNamesBox->addItem(i->objectName());
 
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
     tableNamesBox->setCurrentIndex(
-            tableNamesBox->findText(boxCurve->currentText().split("_", Qt::SkipEmptyParts)[0]));
-#else
-    tableNamesBox->setCurrentIndex(tableNamesBox->findText(
-            boxCurve->currentText().split("_", QString::SkipEmptyParts)[0]));
-#endif
+            tableNamesBox->findText(static_cast<ApplicationWindow *>(parent())->tableNameOf(boxCurve->currentText())));
     selectSrcTable(tableNamesBox->currentIndex());
 }
 
@@ -1323,9 +1334,12 @@ void FitDialog::enableApplyChanges(int)
 
 void FitDialog::deleteFitCurves()
 {
+    const QString current = boxCurve->currentText();
     d_graph->deleteFitCurves();
     boxCurve->clear();
-    boxCurve->addItems(d_graph->curvesList());
+    boxCurve->addItems(d_graph->analysableCurvesList()); // as in setGraph(): not error bars
+    if (const int i = boxCurve->findText(current); i >= 0)
+        boxCurve->setCurrentIndex(i);
 }
 
 void FitDialog::resetFunction()

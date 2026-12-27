@@ -33,6 +33,8 @@
 #include <QDateTime>
 #include <QMessageBox>
 #include <qwt_symbol.h>
+#include <qwt_painter.h>
+#include <qwt_scale_map.h>
 
 DataCurve::DataCurve(Table *t, const QString &xColName, const QString &name, int startRow,
                      int endRow)
@@ -83,26 +85,29 @@ QString DataCurve::plotAssociation()
         return title().text();
 }
 
+QString DataCurve::shownAssociation()
+{
+    const QString table = d_table->name();
+    const bool noX = d_type == Graph::Histogram || d_type == Graph::Pie || d_type == Graph::Box;
+    QStringList cols = (noX ? title().text() : plotAssociation()).split(",", Qt::SkipEmptyParts);
+    for (QString &s : cols) // only the prefix: a column may be named like its table
+        if (s.startsWith(table + "_"))
+            s.remove(0, table.length() + 1);
+    return table + ": " + cols.join(",");
+}
+
 void DataCurve::updateColumnNames(const QString &oldName, const QString &newName,
                                   bool updateTableName)
 {
     if (updateTableName) {
-        QString s = title().text();
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
-        QStringList lst = s.split("_", Qt::KeepEmptyParts);
-#else
-        QStringList lst = s.split("_", QString::KeepEmptyParts);
-#endif
-        if (lst.size() > 0 && lst[0] == oldName)
-            setTitle(newName + "_" + lst.mid(1).join("_"));
-
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
-        lst = d_x_column.split("_", Qt::KeepEmptyParts);
-#else
-        lst = d_x_column.split("_", QString::KeepEmptyParts);
-#endif
-        if (lst.size() > 0 && lst[0] == oldName)
-            d_x_column = newName + "_" + lst.mid(1).join("_");
+        // the prefix alone is not enough: with tables "a" and "a_b", "a_b_c" may belong to either
+        if (d_table && d_table->name() != oldName && d_table->name() != newName)
+            return;
+        const QString s = title().text();
+        if (s.startsWith(oldName + "_"))
+            setTitle(newName + s.mid(oldName.length()));
+        if (d_x_column.startsWith(oldName + "_"))
+            d_x_column = newName + d_x_column.mid(oldName.length());
     } else {
         if (title().text() == oldName)
             setTitle(newName);
@@ -244,7 +249,7 @@ bool DataCurve::loadData()
 
     setData(points[0].data(), points[1].data(), points[0].size());
     foreach (DataCurve *c, d_error_bars)
-        c->setData(points[0].data(), points[1].data(), points[0].size());
+        c->loadData();
 
     return true;
 }
@@ -291,28 +296,51 @@ int DataCurve::tableRow(int point)
     return d_index_to_row.value(point, -1);
 }
 
-QwtDoubleRect PlotCurve::boundingRect() const
+void PlotCurve::drawSymbols(QPainter *painter, const QwtSymbol &symbol, const QwtScaleMap &xMap,
+                            const QwtScaleMap &yMap, const QRectF &canvasRect, int from,
+                            int to) const
 {
-    QwtDoubleRect r = QwtPlotCurve::boundingRect();
-    if (symbol().style() == QwtSymbol::NoSymbol)
+    if (QwtPainter::roundingAlignment(painter)) { // the screen and images: Qwt drops them itself
+        QwtPlotCurve::drawSymbols(painter, symbol, xMap, yMap, canvasRect, from, to);
+        return;
+    }
+    const QRect b = symbol.boundingRect();
+    const double m = 2 + qMax(b.width(), b.height()); // a symbol may be cut by the edge
+    const QRectF visible = canvasRect.adjusted(-m, -m, m, m);
+    QPolygonF points;
+    for (int i = from; i <= to; i++) {
+        const QPointF v = sample(i);
+        const QPointF p(xMap.transform(v.x()), yMap.transform(v.y()));
+        if (visible.contains(p) && (points.isEmpty() || points.last() != p))
+            points << p;
+    }
+    if (!points.isEmpty())
+        symbol.drawSymbols(painter, points);
+}
+
+QRectF PlotCurve::boundingRect() const
+{
+    QRectF r = QwtPlotCurve::boundingRect();
+    const QwtSymbol *sym = QwtPlotCurve::symbol();
+    if (!r.isValid() || !plot() || !sym || sym->style() == QwtSymbol::NoSymbol)
         return r;
 
-    int margin = 1;
-    if (symbol().style() != QwtSymbol::NoSymbol)
-        margin += symbol().size().width();
+    const int marginX = 1 + sym->size().width();
+    const int marginY = 1 + sym->size().height();
 
     const QwtScaleMap &xMap = plot()->canvasMap(xAxis());
     const QwtScaleMap &yMap = plot()->canvasMap(yAxis());
 
-    int x_right = xMap.transform(r.right());
-    double d_x_right = xMap.invTransform(x_right + margin);
-    int x_left = xMap.transform(r.left());
-    double d_x_left = xMap.invTransform(x_left - margin);
+    const double pxL = xMap.transform(r.left());
+    const double pxR = xMap.transform(r.right());
+    const double dx1 = xMap.invTransform(qMin(pxL, pxR) - marginX);
+    const double dx2 = xMap.invTransform(qMax(pxL, pxR) + marginX);
 
-    int y_top = yMap.transform(r.top());
-    double d_y_top = yMap.invTransform(y_top + margin);
-    int y_bottom = yMap.transform(r.bottom());
-    double d_y_bottom = yMap.invTransform(y_bottom - margin);
+    const double pyT = yMap.transform(r.top());
+    const double pyB = yMap.transform(r.bottom());
+    const double dy1 = yMap.invTransform(qMin(pyT, pyB) - marginY);
+    const double dy2 = yMap.invTransform(qMax(pyT, pyB) + marginY);
 
-    return QwtDoubleRect(d_x_left, d_y_top, qAbs(d_x_right - d_x_left), qAbs(d_y_bottom - d_y_top));
+    return QRectF(QPointF(qMin(dx1, dx2), qMin(dy1, dy2)),
+                  QPointF(qMax(dx1, dx2), qMax(dy1, dy2)));
 }

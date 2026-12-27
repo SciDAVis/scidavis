@@ -1,0 +1,22 @@
+{
+ "Error propagation": "Поширення похибок",
+ "Formula": "Формула",
+ "Use any names for the variables: U/I, m*g*sin(alpha), 4*pi^2*L/T^2. ln and log are natural, log10 is decimal.": "Назви змінних довільні: U/I, m*g*sin(alpha), 4*pi^2*L/T^2. ln і log натуральні, log10 десятковий.",
+ "Variable": "Змінна",
+ "Value: column": "Значення: стовпець",
+ "or a number": "або число",
+ "Error: column": "Похибка: стовпець",
+ "or a number / %": "або число / %",
+ "Derivatives (small errors)": "Похідні (малі похибки)",
+ "Monte Carlo (large errors)": "Монте-Карло (великі похибки)",
+ "Method": "Метод",
+ "Name of the new column": "Назва нового стовпця",
+ "Add columns": "Додати стовпці",
+ "There is no table.": "Немає таблиці.",
+ "Choose a column or a number for %s.": "Оберіть стовпець або число для %s.",
+ "First rows: ": "Перші рядки: ",
+ "No complete rows.": "Немає повних рядків.",
+ "Columns %s and %s are added.": "Додано стовпці %s і %s.",
+ "Calculates a column by a formula together with its error (derivatives or Monte Carlo) and checks the units": "Обчислює стовпець за формулою разом із похибкою (через похідні або Монте-Карло) і перевіряє одиниці",
+ "Error propagation...": "Поширення похибок..."
+}

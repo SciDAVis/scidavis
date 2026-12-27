@@ -32,12 +32,13 @@
 #define DATA_PICKER_TOOL_H
 
 #include "PlotToolInterface.h"
+#include "QwtCompat.h"
 #include <qwt_plot_marker.h>
 #include <qwt_plot_picker.h>
 
 class ApplicationWindow;
 class QwtPlotCurve;
-class QPoint;
+#include <QPoint>
 
 //! Plot tool for selecting, moving or removing individual points of a curve.
 class DataPickerTool : public QwtPlotPicker, public PlotToolInterface
@@ -71,7 +72,7 @@ protected:
     virtual bool end(bool ok);
     void setSelection(QwtPlotCurve *curve, int point_index);
     void moveBy(int dx, int dy);
-    virtual QwtText trackerText(const QwtDoublePoint &point) const;
+    QwtText trackerTextF(const QPointF &point) const override;
 
 private:
     ApplicationWindow *d_app;

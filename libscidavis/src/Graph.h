@@ -29,6 +29,7 @@
 #ifndef GRAPH_H
 #define GRAPH_H
 
+#include "QwtCompat.h"
 #include <QList>
 #include <QPointer>
 #include <QPrinter>
@@ -288,12 +289,12 @@ public slots:
     //@{
     bool addErrorBars(const QString &xColName, const QString &yColName, Table *errTable,
                       const QString &errColName, int type = 1, int width = 1, int cap = 8,
-                      const QColor &color = QColor(Qt::black), bool through = true,
+                      const QColor &color = QColor(Qt::black), bool through = false,
                       bool minus = true, bool plus = true);
 
     bool addErrorBars(const QString &yColName, Table *errTable, const QString &errColName,
                       int type = 1, int width = 1, int cap = 8,
-                      const QColor &color = QColor(Qt::black), bool through = true,
+                      const QColor &color = QColor(Qt::black), bool through = false,
                       bool minus = true, bool plus = true);
 
     void updateErrorBars(QwtErrorPlotCurve *er, bool xErr, int width, int cap, const QColor &c,
@@ -325,11 +326,13 @@ public slots:
     void updateCurveLayout(int index, const CurveLayout *cL);
     //! Tries to guess not already used curve color and symbol style
     void guessUniqueCurveLayout(int &colorIndex, int &symbolIndex);
+    //! the colours that new curves get, one after another
+    static const QList<QColor> &autoColors();
     //@}
 
     //! \name Zoom
     //@{
-    void zoomed(const QwtDoubleRect &);
+    void zoomed(const QRectF &);
     void zoom(bool on);
     void zoomOut();
     bool zoomOn();
@@ -383,7 +386,7 @@ public slots:
     void setCopiedMarkerType(Graph::MarkerType type) { selectedMarkerType = type; };
     void setCopiedMarkerEnds(const QPoint &start, const QPoint &end);
     void setCopiedTextOptions(int bkg, const QString &text, const QFont &font, const QColor &color,
-                              const QColor &bkgColor);
+                              const QColor &bkgColor, int angle = 0);
     void setCopiedArrowOptions(int width, Qt::PenStyle style, const QColor &color, bool start,
                                bool end, int headLength, int headAngle, bool filledHead);
     void setCopiedImageName(const QString &fn) { auxMrkFileName = fn; };
@@ -712,7 +715,7 @@ public slots:
     static Qt::PenStyle getPenStyle(int style);
     static Qt::BrushStyle getBrushStyle(int style);
     static void showPlotErrorMessage(QWidget *parent, const QStringList &emptyColumns);
-    static QPrinter::PageSize minPageSize(const QPrinter &printer, const QRect &r);
+    static QPageSize::PageSizeId minPageSize(const QPrinter &printer, const QRect &r);
 
     void showTitleContextMenu();
     void copyTitle();
@@ -744,11 +747,11 @@ public slots:
     void setAntialiasing(bool on = true, bool update = true);
 
     void deselect();
-    void print(QPainter *, const QRect &rect,
-               const QwtPlotPrintFilter &pfilter = QwtPlotPrintFilter());
+    void print(QPainter *, const QRect &rect);
 signals:
     void selectedGraph(Graph *);
     void closedGraph();
+    void curveRemoved(); //!< removeCurve() has deleted a curve
     void drawTextOff();
     void drawLineEnded(bool);
     void cursorInfo(const QString &);
@@ -817,7 +820,7 @@ private:
     int n_curves;
     int widthLine, defaultMarkerFrame;
     QColor defaultTextMarkerColor, defaultTextMarkerBackground;
-    int auxMrkAngle, auxMrkBkg, auxMrkWidth;
+    int auxMrkAngle = 0, auxMrkBkg = 0, auxMrkWidth = 1;
     int auxArrowHeadLength, auxArrowHeadAngle;
     long selectedMarker, legendMarkerID;
     bool startArrowOn, endArrowOn, drawTextOn, drawLineOn, drawArrowOn;
