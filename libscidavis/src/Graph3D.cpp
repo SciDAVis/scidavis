@@ -411,12 +411,13 @@ void Graph3D::addData(Table *table, const QString &xColName, const QString &yCol
 
 void Graph3D::insertNewData(Table *table, const QString &colName)
 {
-    int zCol = table->colIndex(colName);
-    int yCol = table->colY(zCol);
-    int xCol = table->colX(zCol);
+  if (!table) return;
+  int zCol = table->colIndex(colName);
+  int yCol = table->colY(zCol);
+  int xCol = table->colX(zCol);
 
-    addData(table, xCol, yCol, zCol, Trajectory);
-    update();
+  addData(table, xCol, yCol, zCol, Trajectory);
+  update();
 }
 
 void Graph3D::changeDataColumn(Table *table, const QString &colName)

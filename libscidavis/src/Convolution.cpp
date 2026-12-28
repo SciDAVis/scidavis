@@ -67,8 +67,8 @@ void Convolution::setDataFromTable(Table *t, const QString &signalColName,
     }
 
     size_t d_n_response = 0;
-    int rows = d_table->numRows();
-    for (int i = 0; i < rows; i++) {
+    size_t rows = d_table->numRows();
+    for (size_t i = 0; i < rows; i++) {
         if (!d_table->text(i, response_col).isEmpty())
             d_n_response++;
     }
@@ -106,7 +106,7 @@ void Convolution::setDataFromTable(Table *t, const QString &signalColName,
     for (unsigned i = 0; i < rows; i++)
         d_x[i] = d_table->cell(i, signal_col);
     std::fill(d_x.begin()+rows,d_x.end(),0.0);
-    for (int i = 0u; i < d_n_response; i++)
+    for (size_t i = 0u; i < d_n_response; i++)
         d_y[i] = d_table->cell(i, response_col);
 }
 

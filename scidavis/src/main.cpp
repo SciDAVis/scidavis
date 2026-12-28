@@ -30,6 +30,7 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QDir>
 #include <QSplashScreen>
 #include <QTimer>
 
@@ -166,8 +167,14 @@ int main(int argc, char **argv)
     Application app(argc, argv);
 
 #ifdef __APPLE__
-    // set python home to bundle specific directory
-    setenv("PYTHONHOME",(QCoreApplication::applicationDirPath()+"/../Resources").toStdString().c_str(),true);
+    // set python home to bundle specific directory, but only when running
+    // from an app bundle and the user hasn't chosen one (a build tree has
+    // no Resources directory, and overriding breaks the embedded Python)
+    {
+        QString resources = QCoreApplication::applicationDirPath() + "/../Resources";
+        if (QDir(resources + "/lib").exists())
+            setenv("PYTHONHOME", resources.toStdString().c_str(), false);
+    }
 #endif
     
     ApplicationWindow::getSettings();

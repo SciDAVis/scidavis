@@ -86,7 +86,7 @@ double Integration::trapezoid()
     return sum;
 }
 
-bool Integration::isDataAcceptable()
+bool Integration::isDataAcceptable() const
 {
     switch (d_method) {
     case Linear:

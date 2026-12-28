@@ -10,22 +10,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ubuntu_ver: [18.04, 20.04]
+        ubuntu_ver: [22.04]
 
     name: ubuntu-${{ matrix.ubuntu_ver }}
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v2
+        uses: actions/checkout@v4
         with:
           submodules: true
 
       - name: Install prerequisties
         run: |
-          wget http://download.opensuse.org/repositories/home:hpcoder1/xUbuntu_${{ matrix.ubuntu_ver }}/Release.key
-          sudo apt-key add - < Release.key
-          sudo add-apt-repository -y \
-            'deb http://download.opensuse.org/repositories/home:/hpcoder1/xUbuntu_${{ matrix.ubuntu_ver }}/ /'
           sudo apt install -y --no-install-recommends \
             qtbase5-dev \
             qttools5-dev \
@@ -33,25 +29,19 @@ jobs:
             libqt5opengl5-dev \
             libmuparser-dev \
             libgsl-dev \
-            libqwt5-qt5-dev \
             pyqt5-dev \
             python3-pyqt5 \
             libgtest-dev \
             python3-numpy \
+            python3-pyqtbuild \
+            python3-sip-dev \
+            sip-tools \
             xvfb
-
-      - name: Build and Install GTest
-        if: matrix.ubuntu_ver == 18.04
-        run: |
-          mkdir gtest && cd gtest
-          cmake /usr/src/googletest
-          make -j$(nproc)
-          sudo make install
 
       - name: Configuring
         run: |
           mkdir build && cd build
-          cmake .. -DSEARCH_FOR_UPDATES=OFF -DDOWNLOAD_LINKS=OFF -DORIGIN_IMPORT=ON -DSCRIPTING_PYTHON=ON \
+          cmake .. -DORIGIN_IMPORT=ON -DSCRIPTING_PYTHON=ON \
             -DBUILD_TESTS=ON
 
       - name: Building
@@ -65,7 +55,9 @@ jobs:
 
   MSVC:
 
-    runs-on: windows-latest
+    # Qt 5 headers use stdext::make_checked_array_iterator, which the MSVC
+    # STL shipped with Visual Studio 2026 (windows-latest) no longer provides
+    runs-on: windows-2022
 
     strategy:
       fail-fast: false
@@ -78,38 +70,33 @@ jobs:
 
     name: MSVC_Qt_${{ matrix.qt_ver }}
 
+    env:
+      # vcpkg is preinstalled on the Windows runner images
+      VCPKG_ROOT: C:\vcpkg
+
     steps:
       - name: Checkout
-        uses: actions/checkout@v2
+        uses: actions/checkout@v4
         with:
           submodules: true
 
-      - name: Cache Qt
-        id: cache-qt
-        uses: actions/cache@v1
-        with:
-          path: ../Qt
-          key: ${{ runner.os }}-${{ matrix.qt_ver }}-QtCache
-
       - name: Install Qt
-        uses: jurplel/install-qt-action@v2
+        uses: jurplel/install-qt-action@v4
         with:
           version: ${{ matrix.qt_ver }}
-          cached: ${{ steps.cache-qt.outputs.cache-hit }}
+          cache: true
 
-      - uses: lukka/run-vcpkg@v6
-        with:
-          vcpkgGitCommitId: 50ea8c0ab7aca3bb9245bba7fc877ad2f2a4464c
-          setupOnly: true
       - name: Install VCPKG packages
         run: |
-          Add-Content ${{ env.VCPKG_ROOT }}\triplets\x64-windows.cmake "set(VCPKG_BUILD_TYPE release)" 
+          Add-Content ${{ env.VCPKG_ROOT }}\triplets\x64-windows.cmake "set(VCPKG_BUILD_TYPE release)"
           ${{ env.VCPKG_ROOT }}\vcpkg install zlib gsl muparser opengl gl2ps gtest --triplet x64-windows
 
       - name: Install Python packages
         if: ${{ matrix.qt_ver == '5.15.2' }}
         run: |
-         pip install sip==5.5.0 pyqt5==5.15.2  PyQt5-sip==12.8.1 numpy
+         # unpinned, so pip picks prebuilt abi3 wheels rather than
+         # building old PyQt5 sdists from source on a new Python
+         pip install pyqt5 PyQt5-sip numpy sip PyQt-builder
 
       - name: Configuring
         run: |
@@ -138,26 +125,30 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v2
+        uses: actions/checkout@v4
         with:
           submodules: true
 
       - name: Install MinGW-w64 packages
         uses: msys2/setup-msys2@v2
         with:
+          msystem: UCRT64
           update: true
           install: >-
             make
-            mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-qt5
-            mingw-w64-x86_64-muparser
-            mingw-w64-x86_64-gsl
-            mingw-w64-x86_64-gl2ps
-            mingw-w64-x86_64-gtest
-            mingw-w64-x86_64-sip4
-            mingw-w64-x86_64-python-pyqt5
-            mingw-w64-x86_64-python-numpy
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-qt5-base
+            mingw-w64-ucrt-x86_64-qt5-svg
+            mingw-w64-ucrt-x86_64-qt5-tools
+            mingw-w64-ucrt-x86_64-muparser
+            mingw-w64-ucrt-x86_64-gsl
+            mingw-w64-ucrt-x86_64-gl2ps
+            mingw-w64-ucrt-x86_64-gtest
+            mingw-w64-ucrt-x86_64-sip
+            mingw-w64-ucrt-x86_64-python-pyqt5
+            mingw-w64-ucrt-x86_64-pyqt-builder
+            mingw-w64-ucrt-x86_64-python-numpy
 
       - name: Configuring
         run: |
@@ -181,31 +172,27 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v2
+        uses: actions/checkout@v4
         with:
           submodules: true
 
-      - name: Cache Qt
-        id: cache-qt
-        uses: actions/cache@v1
+      - name: Setup Python
+        uses: actions/setup-python@v6
         with:
-          path: ../Qt
-          key: ${{ runner.os }}-QtCache
+          python-version: '3.14'
 
-      - name: Install Qt
-        uses: jurplel/install-qt-action@v2
-        with:
-          cached: ${{ steps.cache-qt.outputs.cache-hit }}
-
+      # The Qt installer (aqtinstall) only provides x86_64 Qt 5 for macOS,
+      # but the runner is arm64, so use Homebrew's native qt@5.
       - name: Install prerequisties
         run: |
-         brew install muparser gsl gl2ps googletest
+         brew install qt@5 muparser gsl gl2ps googletest
          pip install pyqt5 numpy sip PyQt-builder
 
       - name: Configuring
         run: |
           mkdir build && cd build
           cmake .. -DORIGIN_IMPORT=ON -DSCRIPTING_PYTHON=ON -DPython3_ROOT_DIR=$pythonLocation \
+            -DCMAKE_PREFIX_PATH="$(brew --prefix qt@5)" \
             -DBUILD_TESTS=ON
 
       - name: Building
@@ -215,4 +202,11 @@ jobs:
       - name: Testing
         run: |
           cd build
+          # the embedded interpreter can't locate its standard library
+          # (ModuleNotFoundError: encodings) without a Python home
+          # use the real prefix of the interpreter we linked against,
+          # not the toolcache symlink path
+          export PYTHONHOME=$(python3 -c 'import sys; print(sys.prefix)')
+          echo "PYTHONHOME=$PYTHONHOME"
+          ls "$PYTHONHOME/lib"/python3*/encodings/__init__.py
           ctest --output-on-failure

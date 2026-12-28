@@ -82,9 +82,9 @@ public:
     virtual QString legendInfo() { return QString(); };
 
     //! Returns the size of the fitted data set
-    int dataSize() { return d_x.size(); };
+    int dataSize() const { return d_x.size(); };
 
-    bool error() { return d_init_err; };
+    bool error() const { return d_init_err; };
 
 private:
     void init();
@@ -150,7 +150,7 @@ protected:
     int d_prec;
 
     //! Error flag telling if something went wrong during the initialization phase.
-    bool d_init_err;
+    mutable bool d_init_err;
 
     //! Data interval
     double d_from, d_to;

@@ -10,6 +10,8 @@ set( SRCS
   "fft.cpp"
   "menus.cpp"
   "arrowMarker.cpp"
+  "applicationWindowBasics.cpp"
+  "applicationWindow3D.cpp"
   )
 if( NOT WIN32 )
   list( APPEND SRCS
@@ -54,13 +56,15 @@ set( TestDataFiles
   )
 file( COPY ${TestDataFiles} DESTINATION . )
 
-if( NOT (SEARCH_FOR_UPDATES OR DOWNLOAD_LINKS) )
+# the baselines include the update-check and download-manual actions, and are
+# generated with the Qt of the Linux CI runner
+if( CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SEARCH_FOR_UPDATES AND DOWNLOAD_LINKS )
 
   set( menu_files defaultMenus_en.menudat appWithGraphen.menudat )
 
   foreach( menu ${menu_files} )
     get_filename_component( test_name ${menu} NAME_WLE )
-    add_test( NAME menuData_${test_name} COMMAND diff -q ${menu} ${CMAKE_CURRENT_SOURCE_DIR}/menuData/${menu} )
+    add_test( NAME menuData_${test_name} COMMAND diff -u ${CMAKE_CURRENT_SOURCE_DIR}/menuData/${menu} ${menu} )
     set_tests_properties( menuData_${test_name} PROPERTIES DEPENDS unittest )
   endforeach()
 
