@@ -228,7 +228,7 @@ bool MuParserScript::setDouble(double value, const char *name)
 double MuParserScript::tableColumnFunction(const mu::string_type::value_type *columnPath)
 {
     const QString path = QStringFromString(columnPath);
-    Column *column = s_currentInstance->m_colCache.value(path, nullptr);
+    Column *column = qobject_cast<Column *>(s_currentInstance->m_colCache.value(path).data());
     if (!column) {
         column = s_currentInstance->resolveColumnPath(path);
         if (!column)

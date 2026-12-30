@@ -56,18 +56,21 @@ QString reportDir()
 {
     QDir d(QCoreApplication::applicationDirPath());
     const QString p = d.filePath("crash");
-    if (QDir().mkpath(p)) {
+    if (!QFileInfo(p).isSymLink() && QDir().mkpath(p)) {
         QFile probe(QDir(p).filePath(".w"));
-        if (probe.open(QIODevice::WriteOnly)) {
+        if (!QFileInfo(probe).isSymLink() && probe.open(QIODevice::WriteOnly)) {
             probe.close();
             probe.remove();
             return p;
         }
     }
-    // the program folder is read-only (Program Files)
-    const QString t = QStandardPaths::writableLocation(QStandardPaths::TempLocation)
-            + "/SciDAVis-crash";
+    // the program folder is read-only (e.g., Program Files): use a private per-user directory
+    QString base = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    if (base.isEmpty())
+        base = QDir::homePath() + "/.scidavis";
+    const QString t = base + "/crash";
     QDir().mkpath(t);
+    QFile::setPermissions(t, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
     return t;
 }
 
@@ -149,7 +152,15 @@ void writeReport(CONTEXT *ctx, DWORD code, void *where, EXCEPTION_POINTERS *ep)
     out(f, "Module: %s+0x%llX\r\n\r\nBacktrace:\r\n", mod,
         (unsigned long long)((DWORD64)(uintptr_t)where - mbase));
 
-    HMODULE dbg = LoadLibraryA("dbghelp.dll");
+    HMODULE dbg = LoadLibraryExA("dbghelp.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!dbg) {
+        char sysdir[MAX_PATH];
+        UINT len = GetSystemDirectoryA(sysdir, MAX_PATH);
+        if (len > 0 && len + 13 < MAX_PATH) {
+            strcat(sysdir, "\\dbghelp.dll");
+            dbg = LoadLibraryA(sysdir);
+        }
+    }
     if (dbg && ctx) {
         auto SymInitialize_ = (SymInitializeFn)GetProcAddress(dbg, "SymInitialize");
         auto SymSetOptions_ = (SymSetOptionsFn)GetProcAddress(dbg, "SymSetOptions");
@@ -261,9 +272,11 @@ void install(const QString &version)
 {
 #ifdef Q_OS_WIN
     const QString dir = QDir::toNativeSeparators(reportDir());
-    dir.toWCharArray(g_dir);
-    g_dir[qMin(dir.size(), MAX_PATH)] = 0;
+    const QString clipped = dir.left(MAX_PATH);
+    clipped.toWCharArray(g_dir);
+    g_dir[clipped.size()] = 0;
     strncpy(g_version, version.toUtf8().constData(), sizeof g_version - 1);
+    g_version[sizeof g_version - 1] = 0;
     SetUnhandledExceptionFilter(unhandledFilter);
     std::set_terminate(terminateHandler);
     std::signal(SIGABRT, abortHandler);
@@ -296,10 +309,12 @@ void offerLastReport(QWidget *parent)
                     QCoreApplication::translate("CrashHandler", "SciDAVis closed unexpectedly"),
                     QCoreApplication::translate(
                             "CrashHandler",
-                            "The program crashed the last time. A report with the backtrace was "
-                            "saved:\n%1\n\nIt holds the program version and the function names, "
-                            "no data from your project. Please send it to the developers: it helps "
-                            "to fix the error.")
+                            "The program crashed the last time. A text report with the backtrace was "
+                            "saved:\n%1\n\nThe text report holds the program version and function "
+                            "names, not your project data. A companion .dmp minidump file in the "
+                            "same folder holds thread stacks and registers, which may include "
+                            "fragments of open data. Please send the text report to the developers: "
+                            "it helps to fix the error.")
                             .arg(QDir::toNativeSeparators(txt)),
                     QMessageBox::NoButton, parent);
     QPushButton *gh = box.addButton(

@@ -138,11 +138,16 @@ vector<double> Fit::fitGslMultifit(int &iterations, int &status)
         gsl_matrix_free(J);
     }
 #endif
-    if (d_y_error_source == UnknownErrors && d_x.size() > d_p) {
-        // multiply covar by variance of residuals, which is used as an estimate for the
-        // statistical errors (this relies on the Y errors being set to 1.0, so that
-        // s->f is properly normalized)
-        gsl_matrix_scale(covar, chi_2 / (d_x.size() - d_p));
+    if (d_y_error_source == UnknownErrors) {
+        if (d_x.size() > d_p) {
+            // multiply covar by variance of residuals, which is used as an estimate for the
+            // statistical errors (this relies on the Y errors being set to 1.0, so that
+            // s->f is properly normalized)
+            gsl_matrix_scale(covar, chi_2 / (d_x.size() - d_p));
+        } else {
+            // zero degrees of freedom: residual variance is undefined
+            gsl_matrix_set_all(covar, GSL_NAN);
+        }
     }
 
     // free memory allocated for fitting
@@ -191,10 +196,15 @@ vector<double> Fit::fitGslMultimin(int &iterations, int &status)
     gsl_matrix *J = gsl_matrix_alloc(d_x.size(), d_p);
     d_df(s_min->x, (void *)f.params, J);
     gsl_multifit_covar(J, 0.0, covar);
-    if (d_y_error_source == UnknownErrors && d_x.size() > d_p) {
-        // multiply covar by variance of residuals, which is used as an estimate for the
-        // statistical errors (this relies on the Y errors being set to 1.0)
-        gsl_matrix_scale(covar, chi_2 / (d_x.size() - d_p));
+    if (d_y_error_source == UnknownErrors) {
+        if (d_x.size() > d_p) {
+            // multiply covar by variance of residuals, which is used as an estimate for the
+            // statistical errors (this relies on the Y errors being set to 1.0)
+            gsl_matrix_scale(covar, chi_2 / (d_x.size() - d_p));
+        } else {
+            // zero degrees of freedom: residual variance is undefined
+            gsl_matrix_set_all(covar, GSL_NAN);
+        }
     }
 
     // free previously allocated memory
@@ -270,7 +280,9 @@ QString Fit::logFitInfo(const vector<double> &par, int iterations, int status,
     for (unsigned i = 0; i < d_p; i++) {
         info += d_param_names[i] + " " + d_param_explain[i] + " = "
                 + QLocale().toString(par[i], 'g', d_prec) + " +/- ";
-        info += QLocale().toString(sqrt(covariance(i, i)), 'g', d_prec) + "\n";
+        const double err = sqrt(covariance(i, i));
+        info += (std::isfinite(err) ? QLocale().toString(err, 'g', d_prec) : QStringLiteral("n/a"))
+                + "\n";
     }
     info += "--------------------------------------------------------------------------------------"
             "\n";
@@ -325,7 +337,9 @@ QString Fit::legendInfo()
 
     for (unsigned i = 0; i < d_p; i++) {
         info += d_param_names[i] + " = " + QLocale().toString(d_results[i], 'g', d_prec) + " +/- ";
-        info += QLocale().toString(sqrt(covariance(i, i)), 'g', d_prec) + "\n";
+        const double err = sqrt(covariance(i, i));
+        info += (std::isfinite(err) ? QLocale().toString(err, 'g', d_prec) : QStringLiteral("n/a"))
+                + "\n";
     }
     return info;
 }
@@ -457,7 +471,7 @@ double Fit::covariance(unsigned i, unsigned j) const
     double factor = 1.0;
     // without errors of the data the scatter of the residuals is in the matrix already
     if (d_scale_errors && d_y_error_source != UnknownErrors)
-        factor = (d_x.size() > d_p) ? (chi_2 / (d_x.size() - d_p)) : 0.0;
+        factor = (d_x.size() > d_p) ? (chi_2 / (d_x.size() - d_p)) : GSL_NAN;
     return factor * gsl_matrix_get(covar, i, j);
 }
 
@@ -536,16 +550,24 @@ void Fit::fit()
     if (status == GSL_SUCCESS)
         generateFitCurve(par);
     if (Journal::instance().enabled && d_curve && status == GSL_SUCCESS) {
+        bool allFinite = std::isfinite(d_from) && std::isfinite(d_to);
         QStringList names, values;
-        for (unsigned i = 0; i < d_p; ++i) {
+        for (unsigned i = 0; i < d_p && allFinite; ++i) {
+            if (!std::isfinite(d_results[i])) {
+                allFinite = false;
+                break;
+            }
             names << Journal::quoted(d_param_names[i]);
-            values << QString::number(d_results[i], 'g', 8);
+            values << QString::number(d_results[i], 'g', 17);
         }
-        Journal::record(QString("sp.fit(%1, %2, %3, [%4], [%5], %6, %7)")
-                                .arg(Journal::quoted(d_graph->parentPlotName()),
-                                     Journal::quoted(d_curve->title().text()), Journal::quoted(d_formula),
-                                     names.join(", "), values.join(", "), QString::number(d_from, 'g', 12),
-                                     QString::number(d_to, 'g', 12)));
+        if (allFinite) {
+            Journal::record(QString("sp.fit(%1, %2, %3, [%4], [%5], %6, %7)")
+                                    .arg(Journal::quoted(d_graph->parentPlotName()),
+                                         Journal::quoted(d_curve->title().text()),
+                                         Journal::quoted(d_formula), names.join(", "),
+                                         values.join(", "), QString::number(d_from, 'g', 17),
+                                         QString::number(d_to, 'g', 17)));
+        }
     }
 
     ApplicationWindow *app = (ApplicationWindow *)parent();
@@ -576,7 +598,7 @@ int Fit::evaluate_f(const gsl_vector *x, gsl_vector *f)
             return GSL_EINVAL;
         gsl_vector_set(f, j, (y.toDouble(&success) - d_y[j]) / d_y_errors[j]);
         if (!success)
-            return GSL_NAN;
+            return GSL_EINVAL;
     }
     return GSL_SUCCESS;
 }

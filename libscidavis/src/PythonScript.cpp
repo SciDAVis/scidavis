@@ -37,8 +37,10 @@
 #include "ApplicationWindow.h"
 
 #include <QObject>
+#include <QSet>
 #include <QVariant>
 
+#include <cstring>
 #include <iostream>
 #if PY_MAJOR_VERSION >= 3
 #define PYUNICODE_AsUTF8 PyUnicode_AsUTF8
@@ -184,10 +186,31 @@ bool PythonScript::compile(bool for_eval)
 #else
             int i = 0;
 #endif
-            QString signature = "";
-            while (PyDict_Next(topLevelLocal, &i, &key, &value))
-                signature.append(PYUNICODE_AsUTF8(key)).append(",");
-            signature.truncate(signature.length() - 1);
+            static const QSet<QString> pyKeywords = {
+                QStringLiteral("False"),   QStringLiteral("None"),     QStringLiteral("True"),
+                QStringLiteral("and"),     QStringLiteral("as"),       QStringLiteral("assert"),
+                QStringLiteral("async"),   QStringLiteral("await"),    QStringLiteral("break"),
+                QStringLiteral("class"),   QStringLiteral("continue"), QStringLiteral("def"),
+                QStringLiteral("del"),     QStringLiteral("elif"),     QStringLiteral("else"),
+                QStringLiteral("except"),  QStringLiteral("finally"),  QStringLiteral("for"),
+                QStringLiteral("from"),    QStringLiteral("global"),   QStringLiteral("if"),
+                QStringLiteral("import"),  QStringLiteral("in"),       QStringLiteral("is"),
+                QStringLiteral("lambda"),  QStringLiteral("nonlocal"), QStringLiteral("not"),
+                QStringLiteral("or"),      QStringLiteral("pass"),     QStringLiteral("raise"),
+                QStringLiteral("return"),  QStringLiteral("try"),      QStringLiteral("while"),
+                QStringLiteral("with"),    QStringLiteral("yield"),
+            };
+            QStringList params;
+            while (PyDict_Next(topLevelLocal, &i, &key, &value)) {
+                if (!PyUnicode_Check(key) || PyUnicode_IsIdentifier(key) != 1)
+                    continue;
+                const QString k = QString::fromUtf8(PYUNICODE_AsUTF8(key));
+                if (k.isEmpty() || k == QLatin1String("__builtins__") || pyKeywords.contains(k))
+                    continue;
+                params << k;
+            }
+            params << QStringLiteral("**__scidavis_extra__");
+            const QString signature = params.join(QLatin1Char(','));
             QString fdef = "def __doit__(" + signature + "):\n";
             fdef.append(Code);
             fdef.replace('\n', "\n\t");
@@ -253,10 +276,22 @@ QVariant PythonScript::eval()
         } guard { this };
         if (PyCallable_Check(PyCode)) {
             PyObject *empty_tuple = PyTuple_New(0);
-            if (empty_tuple) {
-                pyret = PyObject_Call(PyCode, empty_tuple, topLevelLocal);
-                Py_DECREF(empty_tuple);
+            PyObject *kwargs = PyDict_New();
+            if (empty_tuple && kwargs) {
+                PyObject *k = nullptr, *v = nullptr;
+                Py_ssize_t pos = 0;
+                while (PyDict_Next(topLevelLocal, &pos, &k, &v)) {
+                    if (!PyUnicode_Check(k) || PyUnicode_IsIdentifier(k) != 1)
+                        continue;
+                    const char *ks = PYUNICODE_AsUTF8(k);
+                    if (ks && std::strcmp(ks, "__builtins__") == 0)
+                        continue;
+                    PyDict_SetItem(kwargs, k, v);
+                }
+                pyret = PyObject_Call(PyCode, empty_tuple, kwargs);
             }
+            Py_XDECREF(kwargs);
+            Py_XDECREF(empty_tuple);
         } else
             pyret = PyEval_EvalCode(PYCodeObject_cast PyCode, topLevelGlobal, topLevelLocal);
         if (!pyret) {
@@ -330,10 +365,22 @@ bool PythonScript::exec()
         } guard { this };
         if (PyCallable_Check(PyCode)) {
             PyObject *empty_tuple = PyTuple_New(0);
-            if (empty_tuple) {
-                pyret = PyObject_Call(PyCode, empty_tuple, topLevelLocal);
-                Py_DECREF(empty_tuple);
+            PyObject *kwargs = PyDict_New();
+            if (empty_tuple && kwargs) {
+                PyObject *k = nullptr, *v = nullptr;
+                Py_ssize_t pos = 0;
+                while (PyDict_Next(topLevelLocal, &pos, &k, &v)) {
+                    if (!PyUnicode_Check(k) || PyUnicode_IsIdentifier(k) != 1)
+                        continue;
+                    const char *ks = PYUNICODE_AsUTF8(k);
+                    if (ks && std::strcmp(ks, "__builtins__") == 0)
+                        continue;
+                    PyDict_SetItem(kwargs, k, v);
+                }
+                pyret = PyObject_Call(PyCode, empty_tuple, kwargs);
             }
+            Py_XDECREF(kwargs);
+            Py_XDECREF(empty_tuple);
         } else
             pyret = PyEval_EvalCode(PYCodeObject_cast PyCode, topLevelGlobal, topLevelLocal);
         if (pyret) {

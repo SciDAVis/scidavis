@@ -28,10 +28,11 @@ def analysis_menus_have(name):
 def make_zip(path):
     src = {
         "plugin.json": ('{"id": "%s", "name": {"en": "Test plugin", "de": "Testplugin"}, "version": "0.1",'
-                        ' "scidavis": "3.5", "module": "zzmod", "actions": [{"id": "run", "menu": "analysis",'
+                        ' "author": "Test Author", "scidavis": "3.5", "module": "zzmod", "actions": [{"id": "run", "menu": "analysis",'
                         ' "call": "go", "text": {"en": "Run test plugin", "de": "Test"}},'
                         ' {"id": "other", "menu": "plugins", "call": "sub.go2", "text": "Second entry"}]}') % TEST_ID,
         "lang/en.json": '{"Second entry": "Second entry from lang"}',
+        "data..bak": "dots in filename are allowed",
         "zzmod/__init__.py": "def go():\n    open(%r, 'w').write('ran')\n" % MARK,
         "zzmod/sub.py": "def go2():\n    open(%r, 'w').write('ran2')\n" % MARK,
     }
@@ -103,12 +104,37 @@ def tests():
         z = tmpfile("plugin.zip")
         make_zip(z)
         os.environ["SCIDAVIS_TEST_PLUGIN_ZIP"] = z
+        prompt_text = {}
 
-        def inst(d):
+        # Declining the trust confirmation must not install anything
+        def inst_no(d):
+            def click_no():
+                for w in QtWidgets.QApplication.topLevelWidgets():
+                    if isinstance(w, QtWidgets.QMessageBox) and w.isVisible():
+                        prompt_text["text"] = w.text()
+                        w.button(QtWidgets.QMessageBox.StandardButton.No).click()
+            QtCore.QTimer.singleShot(250, click_no)
             d.findChild(QtWidgets.QPushButton, "installButton").click()
-        err = with_dialog(inst)
+        err = with_dialog(inst_no)
+        check("decline trust prompt ran", err is None, err)
+        check("trust prompt names plugin and author",
+              "Test plugin" in prompt_text.get("text", "") and "Test Author" in prompt_text.get("text", ""),
+              prompt_text)
+        check("declining trust prompt does not install plugin",
+              not os.path.exists(os.path.join(PDIR, TEST_ID)))
+
+        def inst_yes(d):
+            def click_yes():
+                for w in QtWidgets.QApplication.topLevelWidgets():
+                    if isinstance(w, QtWidgets.QMessageBox) and w.isVisible():
+                        w.button(QtWidgets.QMessageBox.StandardButton.Yes).click()
+            QtCore.QTimer.singleShot(250, click_yes)
+            d.findChild(QtWidgets.QPushButton, "installButton").click()
+        err = with_dialog(inst_yes)
         check("install dialog ran", err is None, err)
         check("plugin folder created", os.path.isfile(os.path.join(PDIR, TEST_ID, "plugin.json")))
+        check("filename containing '..' substring (data..bak) is allowed",
+              os.path.isfile(os.path.join(PDIR, TEST_ID, "data..bak")))
         a = actions()
         check("installed plugin adds its entry at once", "plugin_%s_run" % TEST_ID in a, sorted(a))
         check("second entry (menu plugins) exists", "plugin_%s_other" % TEST_ID in a)
@@ -151,6 +177,27 @@ def tests():
             d.findChild(QtWidgets.QPushButton, "installButton").click()
         with_dialog(inst)
         check("zip without plugin.json gives a message", "plugin.json" in seen.get("text", ""), seen)
+
+        # Symlink entry inside zip must be refused
+        zs = tmpfile("symlink.zip")
+        with zipfile.ZipFile(zs, "w") as f:
+            zi = zipfile.ZipInfo("p/link")
+            zi.create_system = 3
+            zi.external_attr = (0o120777 << 16)
+            f.writestr(zi, "/etc/passwd")
+        os.environ["SCIDAVIS_TEST_PLUGIN_ZIP"] = zs
+        seen.clear()
+        with_dialog(inst)
+        check("symlink zip entry refused", "Symbolic links" in seen.get("text", ""), seen)
+
+        # Traversal component '..' must be refused
+        zt = tmpfile("trav.zip")
+        with zipfile.ZipFile(zt, "w") as f:
+            f.writestr("../escape.py", "bad")
+        os.environ["SCIDAVIS_TEST_PLUGIN_ZIP"] = zt
+        seen.clear()
+        with_dialog(inst)
+        check("traversal '..' zip entry refused", "Unsafe file name" in seen.get("text", ""), seen)
 
     @case
     def remove_plugin():

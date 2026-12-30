@@ -55,6 +55,8 @@
 #include <QLineEdit>
 #include <QVBoxLayout>
 #include <QKeyEvent>
+#include <QCryptographicHash>
+#include <QSharedPointer>
 #include "CurvesDialog.h"
 #include "PlotDialog.h"
 #include "GnuplotExport.h"
@@ -15730,6 +15732,52 @@ static bool updateIsNewer(const QString &tag, const QString &current)
     return false;
 }
 
+static bool isSafeUpdateTag(const QString &tag)
+{
+    static const QRegularExpression valid(QStringLiteral("^[0-9A-Za-z._-]{1,64}$"));
+    return valid.match(tag).hasMatch() && !tag.contains(QLatin1String(".."));
+}
+
+static bool isAllowedUpdateUrl(const QUrl &u)
+{
+    if (!u.isValid())
+        return false;
+    if (qEnvironmentVariableIsSet("SCIDAVIS_UPDATE_TEST_API")) {
+        const QUrl testApi(qEnvironmentVariable("SCIDAVIS_UPDATE_TEST_API"));
+        return u.scheme() == testApi.scheme()
+                && u.host().compare(testApi.host(), Qt::CaseInsensitive) == 0
+                && u.port() == testApi.port();
+    }
+    if (u.scheme() != QLatin1String("https"))
+        return false;
+    const QString host = u.host().toLower();
+    return host == QLatin1String("github.com")
+            || host.endsWith(QLatin1String(".githubusercontent.com"));
+}
+
+static QString extractExpectedSha256(const QString &notes, const QString &assetName)
+{
+    static const QRegularExpression shaRe(QStringLiteral("\\b([0-9a-fA-F]{64})\\b"));
+    const QStringList lines = notes.split('\n');
+    // Prefer a line mentioning both the asset name (or SHA-256) and a 64-hex digest.
+    for (const QString &line : lines) {
+        if (!assetName.isEmpty() && line.contains(assetName, Qt::CaseInsensitive)) {
+            const auto m = shaRe.match(line);
+            if (m.hasMatch())
+                return m.captured(1).toLower();
+        }
+    }
+    for (const QString &line : lines) {
+        if (line.contains(QLatin1String("SHA-256"), Qt::CaseInsensitive)
+            || line.contains(QLatin1String("SHA256"), Qt::CaseInsensitive)) {
+            const auto m = shaRe.match(line);
+            if (m.hasMatch())
+                return m.captured(1).toLower();
+        }
+    }
+    return QString();
+}
+
 void ApplicationWindow::searchForUpdates()
 {
     const bool silent = autoSearchUpdatesRequest;
@@ -15760,16 +15808,15 @@ void ApplicationWindow::searchForUpdates()
                 web->deleteLater();
                 const QString loc = web->header(QNetworkRequest::LocationHeader).toUrl().toString();
                 const QString tag = loc.section("/tag/", 1, 1);
-                if (tag.isEmpty()) {
+                if (!isSafeUpdateTag(tag)) {
                     if (!silent)
                         QMessageBox::warning(this, tr("Search for Updates"),
                                              tr("Could not find the latest release."));
                     return;
                 }
-                const QString ver = tag.startsWith('v') ? tag.mid(1) : tag;
-                updateFound(tag, "https://github.com/" UPDATE_REPO "/releases/download/" + tag
-                                    + "/SciDAVis-" + ver + "-win64-portable.zip",
-                            QString(), silent);
+                // Without the API JSON we have no release notes / SHA-256 to verify:
+                // offer the release page instead of unverified auto-install.
+                updateFound(tag, QString(), QString(), QString(), silent);
             });
             return;
         }
@@ -15781,26 +15828,32 @@ void ApplicationWindow::searchForUpdates()
         }
         const QJsonObject o = QJsonDocument::fromJson(reply->readAll()).object();
         const QString tag = o.value("tag_name").toString();
-        QString url;
-        foreach (const QJsonValue &v, o.value("assets").toArray()) {
-            const QJsonObject asset = v.toObject();
-            if (asset.value("name").toString().endsWith(".zip", Qt::CaseInsensitive)) {
-                url = asset.value("browser_download_url").toString();
-                break;
-            }
-        }
-        if (tag.isEmpty()) {
+        if (!isSafeUpdateTag(tag)) {
             if (!silent)
                 QMessageBox::warning(this, tr("Search for Updates"),
                                      tr("The answer of the server could not be understood."));
             return;
         }
-        updateFound(tag, url, o.value("body").toString(), silent);
+        const QString ver = tag.startsWith('v') ? tag.mid(1) : tag;
+        const QString expectedAsset = QString("SciDAVis-%1-win64-portable.zip").arg(ver);
+        QString url;
+        foreach (const QJsonValue &v, o.value("assets").toArray()) {
+            const QJsonObject asset = v.toObject();
+            if (asset.value("name").toString().compare(expectedAsset, Qt::CaseInsensitive) == 0) {
+                const QString candidate = asset.value("browser_download_url").toString();
+                if (isAllowedUpdateUrl(QUrl(candidate)))
+                    url = candidate;
+                break;
+            }
+        }
+        const QString notes = o.value("body").toString();
+        const QString expectedSha256 = extractExpectedSha256(notes, expectedAsset);
+        updateFound(tag, url, notes, expectedSha256, silent);
     });
 }
 
 void ApplicationWindow::updateFound(const QString &tag, const QString &url, const QString &notes,
-                                    bool silent)
+                                    const QString &expectedSha256, bool silent)
 {
     // SCIDAVIS_UPDATE_TEST_VERSION: pretend to be another version (for testing the updater)
     const QString current = qEnvironmentVariableIsSet("SCIDAVIS_UPDATE_TEST_VERSION")
@@ -15845,20 +15898,27 @@ void ApplicationWindow::updateFound(const QString &tag, const QString &url, cons
                     this);
     QPushButton *install = nullptr;
 #ifdef Q_OS_WIN
-    if (!url.isEmpty())
+    if (!url.isEmpty() && !expectedSha256.isEmpty() && isSafeUpdateTag(tag)
+        && isAllowedUpdateUrl(QUrl(url)))
         install = box.addButton(tr("Download and install"), QMessageBox::AcceptRole);
 #endif
     QPushButton *page = box.addButton(tr("Release page"), QMessageBox::ActionRole);
     box.addButton(QMessageBox::Cancel);
     box.exec();
     if (install && box.clickedButton() == install)
-        installUpdate(url, tag);
+        installUpdate(url, tag, expectedSha256);
     else if (box.clickedButton() == page)
         QDesktopServices::openUrl(QUrl(DOWNLOAD_URI));
 }
 
-void ApplicationWindow::installUpdate(const QString &url, const QString &tag)
+void ApplicationWindow::installUpdate(const QString &url, const QString &tag,
+                                      const QString &expectedSha256)
 {
+    if (!isSafeUpdateTag(tag) || !isAllowedUpdateUrl(QUrl(url)) || expectedSha256.size() != 64) {
+        QMessageBox::warning(this, tr("Search for Updates"),
+                             tr("Downloading failed: invalid or unverified update source."));
+        return;
+    }
     const QDir appDir(QCoreApplication::applicationDirPath());
     appDir.mkpath("update");
     const QString zip = appDir.filePath("update/SciDAVis-" + tag + ".zip");
@@ -15877,6 +15937,7 @@ void ApplicationWindow::installUpdate(const QString &url, const QString &tag)
                      QNetworkRequest::NoLessSafeRedirectPolicy);
     req.setRawHeader("User-Agent", "SciDAVis-updater");
     QNetworkReply *reply = http.get(req);
+    auto hasher = QSharedPointer<QCryptographicHash>::create(QCryptographicHash::Sha256);
     QProgressDialog *pd = new QProgressDialog(tr("Downloading SciDAVis %1...").arg(tag),
                                               tr("Cancel"), 0, 1000, this);
     pd->setWindowTitle(tr("Updates Available"));
@@ -15886,30 +15947,50 @@ void ApplicationWindow::installUpdate(const QString &url, const QString &tag)
     pd->setMinimumDuration(0);
     pd->setValue(0);
     connect(pd, &QProgressDialog::canceled, reply, &QNetworkReply::abort);
-    connect(reply, &QNetworkReply::readyRead, this, [reply, file]() { file->write(reply->readAll()); });
+    connect(reply, &QNetworkReply::readyRead, this, [reply, file, hasher]() {
+        const QByteArray chunk = reply->readAll();
+        hasher->addData(chunk);
+        file->write(chunk);
+    });
     connect(reply, &QNetworkReply::downloadProgress, this, [pd](qint64 got, qint64 total) {
         if (total > 0)
             pd->setValue(int(1000.0 * got / total));
     });
-    connect(reply, &QNetworkReply::finished, this, [this, reply, file, pd, zip]() {
-        file->write(reply->readAll());
-        file->close();
-        const bool ok = reply->error() == QNetworkReply::NoError && QFileInfo(zip).size() > (1 << 20);
-        const bool cancelled = reply->error() == QNetworkReply::OperationCanceledError;
-        const QString err = reply->errorString();
-        reply->deleteLater();
-        pd->close();
-        pd->deleteLater();
-        file->deleteLater();
-        if (ok) {
-            applyUpdate(zip);
-            return;
-        }
-        QFile::remove(zip);
-        if (!cancelled)
-            QMessageBox::warning(this, tr("Search for Updates"),
-                                 tr("Downloading failed: %1").arg(err));
-    });
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, file, pd, zip, hasher, expectedSha256]() {
+                const QByteArray tail = reply->readAll();
+                hasher->addData(tail);
+                file->write(tail);
+                file->close();
+                const bool cancelled = reply->error() == QNetworkReply::OperationCanceledError;
+                const bool hostOk = isAllowedUpdateUrl(reply->url());
+                const QString actualSha256 = QString::fromLatin1(hasher->result().toHex());
+                const bool shaOk = actualSha256.compare(expectedSha256, Qt::CaseInsensitive) == 0;
+                const bool sizeOk = QFileInfo(zip).size() > (1 << 20);
+                const bool ok = reply->error() == QNetworkReply::NoError && hostOk && sizeOk
+                        && shaOk;
+                QString err = reply->errorString();
+                if (reply->error() == QNetworkReply::NoError) {
+                    if (!hostOk)
+                        err = tr("Download redirected to an untrusted host.");
+                    else if (!sizeOk)
+                        err = tr("Downloaded archive is too small.");
+                    else if (!shaOk)
+                        err = tr("SHA-256 checksum mismatch.");
+                }
+                reply->deleteLater();
+                pd->close();
+                pd->deleteLater();
+                file->deleteLater();
+                if (ok) {
+                    applyUpdate(zip);
+                    return;
+                }
+                QFile::remove(zip);
+                if (!cancelled)
+                    QMessageBox::warning(this, tr("Search for Updates"),
+                                         tr("Downloading failed: %1").arg(err));
+            });
 }
 
 void ApplicationWindow::applyUpdate(const QString &zip)

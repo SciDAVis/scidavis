@@ -226,5 +226,118 @@ def run():
         near("muParser col(\"1\") row 10000", t.cell(2, n), float(2 * (n - 1) + 1))
         t.close()
 
+    @case
+    def test_pr38_fit_zero_dof_and_bad_eval():
+        # #13: dof == 0 with UnknownErrors must report NaN errors and "n/a" in legendInfo
+        t = M.newTable("FitZeroDof", 2, 2)
+        t.confirmClose(False)
+        t.setCol(1, [1.0, 2.0])
+        t.setCol(2, [3.0, 5.0])
+        g = M.plot(t, "2", 1)
+        g.confirmClose(False)
+        f = M.NonLinearFit(g.activeLayer(), "FitZeroDof_2")
+        f.setParameters("a", "b")
+        f.setFormula("a + b*x")
+        f.setInitialValues(0.5, 1.5)
+        f.fit()
+        errs = f.errors()
+        check("zero-dof UnknownErrors returns NaN standard errors",
+              len(errs) == 2 and all(math.isnan(e) for e in errs), repr(errs))
+        leg = f.legendInfo()
+        check("zero-dof legendInfo shows n/a", "n/a" in leg, leg)
+        g.close()
+        t.close()
+
+    @case
+    def test_pr38_gnuplot_cr_and_percent_arg():
+        # #5 & #11: \r in title must not inject a command; %1 in filename must not corrupt dt %7
+        from PyQt6 import QtCore
+        t = M.newTable("GpSec", 2, 3)
+        t.confirmClose(False)
+        t.setCol(1, [1.0, 2.0, 3.0])
+        t.setCol(2, [2.0, 4.0, 6.0])
+        g = M.plot(t, "2", 0)
+        g.confirmClose(False)
+        l = g.activeLayer()
+        l.setTitle("safe\r system 'echo pwned'")
+        # Trigger export via GnuplotExport directly using a path containing %1
+        d = tmpfile("run%1")
+        os.makedirs(d, exist_ok=True)
+        plt = os.path.join(d, "test%1.plt")
+        # Use File dialog helper or direct export via active window if exposed;
+        # we check write via exportGnuplot using file_dialogs.choose_files
+        from table_case import activate, drive, choose_files, call
+        activate(g)
+        drive(lambda: call("exportGnuplot"), choose_files(plt[:-4]))
+        check("gnuplot file with %1 created", os.path.isfile(plt), plt)
+        if os.path.isfile(plt):
+            txt = open(plt, encoding="utf-8").read()
+            check("gnuplot \\r sanitized (no raw CR)", "\r" not in txt, repr(txt[:300]))
+            check("gnuplot %1 path did not corrupt dt specifier",
+                  " dt 1 " in txt and "'test%1_1.dat'" in txt, txt)
+        g.close()
+        t.close()
+
+    @case
+    def test_pr38_plugin_sys_path_append():
+        # #9: scidavisPlugins.run must append plugin dir to end of sys.path, never insert at 0
+        import scidavisPlugins as SP
+        d = SP.plugin_dir("symreg")
+        while d in sys.path:
+            sys.path.remove(d)
+        SP.run("symreg", "native_available")
+        check("plugin dir appended at end of sys.path",
+              d in sys.path and sys.path[0] != d and sys.path[-1] == d,
+              (sys.path[0], sys.path[-1], d))
+
+    @case
+    def test_pr38_symreg_bounds_check():
+        # #17: native sr_eval_rpn rejects out-of-bounds param and var indices cleanly
+        import ctypes
+        import symreg.native as sn
+        if not sn.native_available():
+            return
+        lib = sn.load_native_dll()
+        SrProgram = sn._CSrProgram
+        # Bad param index (arg=5 when n_params=1)
+        ops = (ctypes.c_int32 * 1)(1)    # SR_OP_PARAM
+        args = (ctypes.c_int32 * 1)(5)
+        lits = (ctypes.c_double * 1)(0.0)
+        prog = SrProgram(ops, args, lits, 1, 1, 1)
+        params = (ctypes.c_double * 1)(2.0)
+        X = (ctypes.c_double * 2)(1.0, 2.0)
+        out = (ctypes.c_double * 2)(0.0, 0.0)
+        rc_p = lib.sr_eval_rpn(ctypes.byref(prog), params, 2, X, out)
+        check("symreg rejects out-of-bounds SR_OP_PARAM", rc_p == -1, rc_p)
+        # Bad var index (arg=3 when n_vars=1)
+        ops2 = (ctypes.c_int32 * 1)(0)   # SR_OP_VAR
+        args2 = (ctypes.c_int32 * 1)(3)
+        prog2 = SrProgram(ops2, args2, lits, 1, 0, 1)
+        rc_v = lib.sr_eval_rpn(ctypes.byref(prog2), None, 2, X, out)
+        check("symreg rejects out-of-bounds SR_OP_VAR", rc_v == -1, rc_v)
+
+    @case
+    def test_pr38_python_doit_non_identifier_globals():
+        # #18: non-identifier key in global dict must not break eval-mode __doit__ compilation
+        from PyQt6 import QtCore
+        QtCore.QMetaObject.invokeMethod(M.app, "setScriptingLang",
+                                        QtCore.Qt.ConnectionType.DirectConnection,
+                                        QtCore.Q_ARG(str, "Python"))
+        M.__dict__["a-b"] = 123
+        try:
+            t = M.newTable("PyDoit", 2, 3)
+            t.confirmClose(False)
+            t.setCol(1, [1.0, 2.0, 3.0])
+            # Multi-line Python formula triggers __doit__ wrapper compilation
+            set_formula(t, 2, 'v = col("1")\nreturn v * 10.0')
+            near_list("Python multi-line formula works with non-identifier global",
+                      [t.cell(2, 1), t.cell(2, 2), t.cell(2, 3)], [10.0, 20.0, 30.0])
+            t.close()
+        finally:
+            M.__dict__.pop("a-b", None)
+            QtCore.QMetaObject.invokeMethod(M.app, "setScriptingLang",
+                                            QtCore.Qt.ConnectionType.DirectConnection,
+                                            QtCore.Q_ARG(str, "muParser"))
+
 
 start(run)

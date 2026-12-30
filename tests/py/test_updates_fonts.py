@@ -20,6 +20,11 @@ class Server(http.server.BaseHTTPRequestHandler):
             except OSError:
                 pass
             return
+        if self.path.startswith("/big"):
+            body = b"Z" * ((1 << 20) + 64)
+            self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers()
+            self.wfile.write(body)
+            return
         code, body = (ANSWER["code"], ANSWER["body"]) if self.path == "/latest" else (200, b"too small") if self.path.startswith("/small") else (404, b"")
         self.send_response(code); self.send_header("Content-Length", str(len(body))); self.end_headers()
         self.wfile.write(body)
@@ -36,9 +41,19 @@ os.environ["SCIDAVIS_UPDATE_TEST_VERSION"] = "3.6.0"
 FOLDER = os.path.join(QtCore.QCoreApplication.applicationDirPath(), "update")
 
 
-def release(tag, asset="/small.zip", notes=""):
-    ANSWER.update(code=200, body=json.dumps({"tag_name": tag, "body": notes, "assets": [
-        {"name": "notes.txt", "browser_download_url": HERE + "/notes"}, {"name": "SciDAVis.zip", "browser_download_url": HERE + asset}]}).encode())
+DUMMY_SHA = "0" * 64
+
+
+def release(tag, asset="/small.zip", notes="", asset_name=None, url=None, sha256=DUMMY_SHA):
+    ver = tag[1:] if tag.startswith("v") else tag
+    name = asset_name if asset_name is not None else ("SciDAVis-%s-win64-portable.zip" % ver)
+    dl = url if url is not None else (HERE + asset)
+    body = notes
+    if sha256:
+        body = (body + ("\n" if body else "") + "SHA-256: " + sha256)
+    ANSWER.update(code=200, body=json.dumps({"tag_name": tag, "body": body, "assets": [
+        {"name": "notes.txt", "browser_download_url": HERE + "/notes"},
+        {"name": name, "browser_download_url": dl}]}).encode())
 
 
 def wait_for(ms):
@@ -84,6 +99,7 @@ def tests():
     @case
     def bad_answers():
         for what, code, body, text in (("no JSON", 200, b"<html>", "could not be understood"), ("no release", 200, b"{}", "could not be understood"),
+                                       ("unsafe tag traversal", 200, json.dumps({"tag_name": "../../evil", "assets": []}).encode(), "could not be understood"),
                                        ("an error of the server", 500, b"", "Could not reach GitHub"), ("not found", 404, b"", "Could not reach GitHub")):
             ANSWER.update(code=code, body=body)
             got = search()
@@ -97,13 +113,28 @@ def tests():
     def downloads():
         files = lambda: sorted(os.listdir(FOLDER)) if os.path.isdir(FOLDER) else []
         before = files()
-        for what, asset in (("a file that is not there", "/gone.zip"), ("a file that is too small", "/small.zip")):
+        for what, asset, extra in (
+            ("a file that is not there", "/gone.zip", ""),
+            ("a file that is too small", "/small.zip", ""),
+            ("wrong SHA-256 checksum", "/big.zip", "SHA-256"),
+        ):
             release("v9.1", asset)
             got = search("Download and install", ms=5000, works=[lambda d: None]) if os.name == "nt" else None
             if got is None:
                 return
-            check(what + ": a message, nothing is installed", len(got) == 2 and "Downloading failed" in got[1], got)
+            check(what + ": a message, nothing is installed",
+                  len(got) == 2 and "Downloading failed" in got[1] and (not extra or extra in got[1]), got)
             check(what + ": nothing is left", files() == before, (before, files()))
+        # Missing SHA-256, untrusted host, or wrong asset name must not offer "Download and install"
+        for label, kw in (
+            ("no SHA-256", {"sha256": ""}),
+            ("untrusted host", {"url": "https://evil.example.com/SciDAVis-9.1-win64-portable.zip"}),
+            ("wrong asset name", {"asset_name": "source-code.zip"}),
+        ):
+            release("v9.1", "/big.zip", **kw)
+            got = search("Download and install", ms=1200)
+            check(label + ": Download button disabled (no download requested)",
+                  len(got) == 1 and all(p == "/latest" for p, _ in asked), (got, asked))
         release("v9.1", "/slow.zip")
         asked.clear(); answers[:] = ["Download and install"]
 
@@ -137,7 +168,7 @@ def tests():
             colours = [b for g in d.findChildren(W.QGroupBox) if "Color" in plain(g.title()) for b in g.findChildren(W.QPushButton)]
             return [(plain(b.text()), b) for b in d.findChildren(W.QPushButton) if plain(b.text()) in names and b not in colours] + [("script", b) for b in script]
         re_size = re.compile(r", \d+$")
-        found = drive(lambda: call("showPreferencesDialog"), lambda d: ([n for n, b in buttons(d)], d.reject())[0])[0]      # those of the 3D plots, too
+        found = drive(lambda: call("showPreferencesDialog"), lambda d: ([n for n, b in buttons(d)], d.reject())[0], limit=30000)[0]      # those of the 3D plots, too
         check("all buttons of the fonts are there", len(found) == 11 and set(found) >= {"Text Font", "Labels Font", "Axes Labels", "Axes Numbers", "Legend", "Title", "Choose font", "script"}, found)
 
         def through(k, works, press="Apply"):

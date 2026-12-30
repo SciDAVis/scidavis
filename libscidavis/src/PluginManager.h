@@ -56,6 +56,8 @@ QString pluginsDir();
 QList<PluginInfo> scan(const QString &lang, const QStringList &disabled);
 //! Reads one plugin.json
 PluginInfo read(const QString &dir, const QString &lang);
+//! Reads plugin.json metadata from a plugin zip archive without unpacking it to disk.
+bool inspectZip(const QString &zip, PluginInfo *info, QString *error);
 //! Unpacks a plugin zip into pluginsDir() (replacing an older copy); returns the plugin id or
 //! an empty string and an error text
 QString installZip(const QString &zip, QString *error);

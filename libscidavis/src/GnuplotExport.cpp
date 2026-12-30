@@ -28,13 +28,30 @@
 #include <QTemporaryDir>
 #include <QTextStream>
 
+#include <memory>
+#include <vector>
+
 namespace {
+
+QString sanitizeLine(const QString &s)
+{
+    QString t;
+    t.reserve(s.size());
+    for (const QChar ch : s) {
+        const ushort u = ch.unicode();
+        if (u == '\n' || u == '\r' || u == 0x2028 || u == 0x2029 || u == 0x0085 || u < 0x20
+            || u == 0x7f)
+            t += QLatin1Char(' ');
+        else
+            t += ch;
+    }
+    return t;
+}
 
 QString q(const QString &s) // single-quoted gnuplot string
 {
-    QString t = s;
+    QString t = sanitizeLine(s);
     t.replace('\'', "''");
-    t.replace('\n', ' ');
     return "'" + t + "'";
 }
 
@@ -114,10 +131,10 @@ bool write(Graph *g, const QString &pltPath, QString *err)
     o.setEncoding(QStringConverter::Utf8);
 
     o << "# gnuplot script written by SciDAVis\n"
-      << "# run: gnuplot -persist " << fi.fileName() << "\n"
+      << "# run: gnuplot -persist " << sanitizeLine(fi.fileName()) << "\n"
       << "# for a file instead of a window, uncomment and edit:\n"
       << "#set terminal pngcairo size 1000,700 font 'sans,11'\n"
-      << "#set output '" << fi.completeBaseName() << ".png'\n"
+      << "#set output '" << sanitizeLine(fi.completeBaseName()).replace('\'', "''") << ".png'\n"
       << "#set terminal pdfcairo size 15cm,10cm\n\n";
     o << "set encoding utf8\nset termoption noenhanced\n";
 
@@ -203,7 +220,7 @@ bool write(Graph *g, const QString &pltPath, QString *err)
         d.setEncoding(QStringConverter::Utf8);
         const bool bars = c.kind == ExportCurve::Bars || c.kind == ExportCurve::HorizontalBars;
         const bool errors = c.kind == ExportCurve::YErrors || c.kind == ExportCurve::XErrors;
-        d << "# " << QString(c.title).replace('\n', ' ') << "\n"
+        d << "# " << sanitizeLine(c.title) << "\n"
           << (bars ? "# x y left right bottom top\n" : errors ? "# x y low high\n" : "# x y\n");
         auto num = [](double v) { return QString::number(v, 'g', 15); };
         for (int i = 0; i < c.x.size(); ++i) {
@@ -235,7 +252,9 @@ bool write(Graph *g, const QString &pltPath, QString *err)
         case ExportCurve::XErrors: with = "xerrorbars"; columns = "1:2:3:4"; break;
         }
         const QString file = q(QFileInfo(dat).fileName());
-        const QString axes = QString("axes x%1y%2").arg(c.top ? 2 : 1).arg(c.right ? 2 : 1);
+        const QString axes = QString("axes x%1y%2")
+                                     .arg(QString::number(c.top ? 2 : 1),
+                                          QString::number(c.right ? 2 : 1));
         const QString width = QString::number(qMax(0.5, c.pen.widthF()), 'g', 3);
         const QString title = errors ? QString("notitle") : "title " + q(c.title);
         const bool filled = c.brush.style() != Qt::NoBrush;
@@ -251,11 +270,11 @@ bool write(Graph *g, const QString &pltPath, QString *err)
         const bool points = c.hasSymbol && !errors;
         QString spec = QString("%1 using %2 %3 with %4 lc rgb %5 lw %6 dt %7")
                                .arg(file, columns, axes, with,
-                                    rgb(c.hasLine || errors ? c.pen.color() : c.symbol.pen().color()), width)
-                               .arg(dashType(c.pen.style()));
+                                    rgb(c.hasLine || errors ? c.pen.color() : c.symbol.pen().color()),
+                                    width, QString::number(dashType(c.pen.style())));
         const QString pt = QString(" pt %1 ps %2")
-                                   .arg(pointType(c.symbol.style()))
-                                   .arg(QString::number(qMax(0.4, c.symbol.size().width() / 7.0), 'g', 3));
+                                   .arg(QString::number(pointType(c.symbol.style())),
+                                        QString::number(qMax(0.4, c.symbol.size().width() / 7.0), 'g', 3));
         if (errors)
             spec += " pt 0"; // a dot: the points belong to the curve
         else if (points && c.kind == ExportCurve::Line)
@@ -301,9 +320,17 @@ void openInGnuplot(Graph *g, QWidget *parent)
                                          "Edit > Preferences > General > Application > gnuplot."));
         return;
     }
-    // the folder must outlive this call: gnuplot -persist keeps the window (and may re-read data)
-    const QString dir = QDir::tempPath() + "/scidavis-gnuplot";
-    QDir().mkpath(dir);
+    // Per-call private QTemporaryDir kept alive for the session: prevents symlink races
+    // and keeps multiple SciDAVis instances or plots from overwriting each other's script.
+    static std::vector<std::unique_ptr<QTemporaryDir>> sessionDirs;
+    auto tmp = std::make_unique<QTemporaryDir>(QDir::tempPath() + "/scidavis-gnuplot-XXXXXX");
+    if (!tmp->isValid()) {
+        QMessageBox::critical(parent, QObject::tr("Export Error"),
+                              QObject::tr("Could not create a temporary directory: %1")
+                                      .arg(tmp->errorString()));
+        return;
+    }
+    const QString dir = tmp->path();
     const QString plt = dir + "/graph.plt";
     QString err;
     if (!write(g, plt, &err)) {
@@ -312,6 +339,7 @@ void openInGnuplot(Graph *g, QWidget *parent)
     }
     if (!err.isEmpty())
         QMessageBox::information(parent, QObject::tr("Export to gnuplot"), err);
+    sessionDirs.push_back(std::move(tmp));
     QProcess::startDetached(exe, { "-persist", plt }, dir);
 }
 

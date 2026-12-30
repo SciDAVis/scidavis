@@ -38,6 +38,58 @@ inline bool is_ok(double v) {
     return std::isfinite(v) && std::fabs(v) < 1e100;
 }
 
+/* Validate RPN program structure, stack balance, and operand indices once at entry points */
+inline bool validate_program(const SrProgram *prog, int32_t max_vars = -1)
+{
+    if (!prog || !prog->ops || !prog->args || !prog->lits) return false;
+    if (prog->n_ops <= 0 || prog->n_params < 0 || prog->n_vars < 1) return false;
+    const int32_t var_limit = (max_vars > 0 && max_vars < prog->n_vars) ? max_vars : prog->n_vars;
+    int sp = 0;
+    for (int pc = 0; pc < prog->n_ops; ++pc) {
+        const int32_t op = prog->ops[pc];
+        switch (op) {
+        case SR_OP_VAR:
+            if (sp >= MAX_STACK || prog->args[pc] < 0 || prog->args[pc] >= var_limit)
+                return false;
+            sp++;
+            break;
+        case SR_OP_PARAM:
+            if (sp >= MAX_STACK || prog->args[pc] < 0 || prog->args[pc] >= prog->n_params)
+                return false;
+            sp++;
+            break;
+        case SR_OP_LIT:
+            if (sp >= MAX_STACK) return false;
+            sp++;
+            break;
+        case SR_OP_ADD:
+        case SR_OP_SUB:
+        case SR_OP_MUL:
+        case SR_OP_DIV:
+        case SR_OP_POW:
+            if (sp < 2) return false;
+            sp--;
+            break;
+        case SR_OP_NEG:
+        case SR_OP_SQRT:
+        case SR_OP_EXP:
+        case SR_OP_LOG:
+        case SR_OP_SIN:
+        case SR_OP_COS:
+        case SR_OP_TANH:
+        case SR_OP_ABS:
+        case SR_OP_SQ:
+        case SR_OP_CUBE:
+        case SR_OP_INV:
+            if (sp < 1) return false;
+            break;
+        default:
+            return false;
+        }
+    }
+    return sp == 1;
+}
+
 /* Evaluate RPN expression for a single scalar x (1-var fast path) */
 inline bool eval_rpn_scalar_1d(
     const SrProgram *prog,
@@ -56,13 +108,15 @@ inline bool eval_rpn_scalar_1d(
         const int32_t op = ops[pc];
         switch (op) {
         case SR_OP_VAR:
-            if (sp >= MAX_STACK) return false;
+            if (sp >= MAX_STACK || args[pc] < 0 || args[pc] >= prog->n_vars) return false;
             st[sp++] = x0;
             break;
-        case SR_OP_PARAM:
-            if (sp >= MAX_STACK) return false;
-            st[sp++] = params[args[pc]];
+        case SR_OP_PARAM: {
+            const int32_t pidx = args[pc];
+            if (sp >= MAX_STACK || !params || pidx < 0 || pidx >= prog->n_params) return false;
+            st[sp++] = params[pidx];
             break;
+        }
         case SR_OP_LIT:
             if (sp >= MAX_STACK) return false;
             st[sp++] = lits[pc];
@@ -200,14 +254,17 @@ inline bool eval_rpn_point_nd(
         switch (op) {
         case SR_OP_VAR: {
             if (sp >= MAX_STACK) return false;
-            int v = args[pc];
+            const int32_t v = args[pc];
+            if (v < 0 || v >= prog->n_vars) return false;
             st[sp++] = X[static_cast<size_t>(v) * n_pts + idx];
             break;
         }
-        case SR_OP_PARAM:
-            if (sp >= MAX_STACK) return false;
-            st[sp++] = params[args[pc]];
+        case SR_OP_PARAM: {
+            const int32_t pidx = args[pc];
+            if (sp >= MAX_STACK || !params || pidx < 0 || pidx >= prog->n_params) return false;
+            st[sp++] = params[pidx];
             break;
+        }
         case SR_OP_LIT:
             if (sp >= MAX_STACK) return false;
             st[sp++] = lits[pc];
@@ -762,7 +819,8 @@ SR_API int32_t sr_eval_rpn(
     const double    *X,
     double          *y_out)
 {
-    if (!prog || !X || !y_out || n_pts <= 0) return -1;
+    if (!validate_program(prog) || !X || !y_out || n_pts <= 0) return -1;
+    if (prog->n_params > 0 && !params) return -1;
     if (prog->n_vars == 1) {
         for (int32_t i = 0; i < n_pts; ++i) {
             if (!eval_rpn_scalar_1d(prog, params, X[i], y_out[i])) return -2;
@@ -787,7 +845,9 @@ SR_API int32_t sr_predict_probe(
     double          *chi2_out,
     double          *nuisance_out)
 {
-    if (!prog || !probe || probe->n_pts <= 0) return -1;
+    if (!probe || probe->n_pts <= 0 || probe->n_vars < 1 || !probe->X) return -1;
+    if (!validate_program(prog, probe->n_vars)) return -1;
+    if (prog->n_params > 0 && !params) return -1;
     gsl_error_handler_t *old_handler = gsl_set_error_handler_off();
 
     bool needs_int = false;
@@ -842,7 +902,12 @@ SR_API int32_t sr_fit_joint_lm(
     double          *param_se_out,
     SrFitResult     *result_out)
 {
-    if (!prog || !probes || n_probes <= 0 || n_probes > 8 || !result_out) return -1;
+    if (!validate_program(prog) || !probes || n_probes <= 0 || n_probes > 8 || !result_out) return -1;
+    for (int32_t p = 0; p < n_probes; ++p) {
+        if (probes[p].n_pts <= 0 || probes[p].n_vars < 1 || !probes[p].X
+            || !validate_program(prog, probes[p].n_vars))
+            return -1;
+    }
     std::memset(result_out, 0, sizeof(SrFitResult));
     result_out->status = -1;
     result_out->chi2 = std::numeric_limits<double>::infinity();
@@ -1042,7 +1107,8 @@ SR_API int32_t sr_cosmology_diagnostics(
     double          *weff_out,
     double          *Om_out)
 {
-    if (!prog || !z_grid || n_z <= 0) return -1;
+    if (!validate_program(prog, 1) || !z_grid || n_z <= 0) return -1;
+    if (prog->n_params > 0 && !params) return -1;
     double e0 = 1.0;
     if (!eval_E_raw(prog, params, model_mode, 0.0, e0)) return -2;
     const double scale = (constraints & SR_CONSTR_NORM_E0) ? e0 : 1.0;

@@ -120,7 +120,7 @@ def run(pid, call, *args, owner=""):
     if not os.path.isfile(os.path.join(d, "plugin.json")):
         raise RuntimeError("plugin '%s' is not installed (%s)" % (pid, d))
     if d not in sys.path:
-        sys.path.insert(0, d)
+        sys.path.append(d)
     return _call(_module(pid), call, args, owner)
 
 
