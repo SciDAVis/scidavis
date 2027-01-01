@@ -37,8 +37,10 @@
 #include "ApplicationWindow.h"
 
 #include <QObject>
+#include <QSet>
 #include <QVariant>
 
+#include <cstring>
 #include <iostream>
 #if PY_MAJOR_VERSION >= 3
 #define PYUNICODE_AsUTF8 PyUnicode_AsUTF8
@@ -55,48 +57,69 @@
 #endif
 using namespace std;
 
+namespace {
+struct ScriptGil
+{
+    PyGILState_STATE state;
+    ScriptGil() : state(PyGILState_Ensure()) { }
+    ~ScriptGil() { PyGILState_Release(state); }
+};
+} // namespace
+
 PythonScript::PythonScript(PythonScripting *env, const QString &code, QObject *context,
                            const QString &name)
     : Script(env, code, context, name)
 {
-    PyCode = NULL;
-    PyGILState_STATE state = PyGILState_Ensure();
-    // Old: All scripts share a global namespace, and module top-level has its own nonstandard local
-    // namespace
-    modLocalDict = PyDict_New();
-    // A bit of a hack, but we need either IndexError or len() from __builtins__.
-    PyDict_SetItemString(modLocalDict, "__builtins__",
-                         PyDict_GetItemString(this->env()->globalDict(), "__builtins__"));
-    // New: Each script gets its own copy of the global namespace.
-    // it is passed as both globals and locals, so top-level assignments are global to this script.
-    modGlobalDict = PyDict_Copy(this->env()->globalDict());
-    // To read and write program-wide globals, we provide "globals"
-    // e.g. ">>> globals.remote_ctl_server = server"
-    PyObject *ret;
-    ret = PyRun_String("import __main__\n"
-                       "globals = __main__",
-                       Py_file_input, modLocalDict, modLocalDict);
-    if (ret)
-        Py_DECREF(ret);
-    else
-        PyErr_Print();
-    ret = PyRun_String("import __main__\n"
-                       "globals = __main__",
-                       Py_file_input, modGlobalDict, modGlobalDict);
-    if (ret)
-        Py_DECREF(ret);
-    else
-        PyErr_Print();
+    PyCode = nullptr;
+    {
+        ScriptGil gil;
+        // Old: All scripts share a global namespace, and module top-level has its own nonstandard local
+        // namespace
+        modLocalDict = PyDict_New();
+        // A bit of a hack, but we need either IndexError or len() from __builtins__.
+        PyDict_SetItemString(modLocalDict, "__builtins__",
+                             PyDict_GetItemString(this->env()->globalDict(), "__builtins__"));
+        // New: Each script gets its own copy of the global namespace.
+        // it is passed as both globals and locals, so top-level assignments are global to this script.
+        modGlobalDict = PyDict_Copy(this->env()->globalDict());
+        // To read and write program-wide globals, we provide "globals"
+        // e.g. ">>> globals.remote_ctl_server = server"
+        PyObject *ret;
+        ret = PyRun_String("import __main__\n"
+                           "globals = __main__",
+                           Py_file_input, modLocalDict, modLocalDict);
+        if (ret)
+            Py_DECREF(ret);
+        else
+            PyErr_Print();
+        ret = PyRun_String("import __main__\n"
+                           "globals = __main__",
+                           Py_file_input, modGlobalDict, modGlobalDict);
+        if (ret)
+            Py_DECREF(ret);
+        else
+            PyErr_Print();
+    }
     // "self" is unique to each script, so they can't all run in the __main__ namespace
-    PyGILState_Release(state);
     setQObject(Context, "self");
 }
 
 PythonScript::~PythonScript()
 {
-    Py_DECREF(modLocalDict);
-    Py_DECREF(modGlobalDict);
-    Py_XDECREF(PyCode);
+    if (Py_IsInitialized()) {
+        ScriptGil gil;
+        PythonScripting::detachOutput(this); // the code may have kept sys.stdout
+        Py_XDECREF(modLocalDict);
+        Py_XDECREF(modGlobalDict);
+        Py_XDECREF(PyCode);
+        Py_XDECREF(stdoutSave);
+        Py_XDECREF(stderrSave);
+    }
+    modLocalDict = nullptr;
+    modGlobalDict = nullptr;
+    PyCode = nullptr;
+    stdoutSave = nullptr;
+    stderrSave = nullptr;
 }
 
 void PythonScript::setContext(QObject *context)
@@ -107,212 +130,281 @@ void PythonScript::setContext(QObject *context)
 
 bool PythonScript::compile(bool for_eval)
 {
-    hasOldGlobals = Code.contains("\nglobal ") || (0 == Code.indexOf("global "));
-    PyObject *topLevelLocal = hasOldGlobals ? modLocalDict : modGlobalDict;
-
-    // Support for the convenient col() and cell() functions.
-    // This can't be done anywhere else, because we need access to the local
-    // variables self, i and j.
-    if (Context->inherits("Table")) {
-        PyObject *ret = PyRun_String(
-                "def col(c,*arg):\n"
-                "\ttry: return self.column(type(c)==str and c or c-1).valueAt(arg[0]-1)\n"
-                "\texcept(IndexError): return self.column(type(c)==str and c or c-1).valueAt(i-1)\n"
-                "def cell(c,r):\n"
-                "\treturn self.cell(c,r)\n"
-                "def tablecol(t,c):\n"
-                "\treturn self.folder().rootFolder().table(t,True).column(type(c)==str and c or "
-                "c-1).valuetAt(i-1)\n"
-                "def _meth_table_col_(t,c):\n"
-                "\treturn t.column(type(c)==str and c or c-1).valueAt(i-1)\n"
-                "self.__class__.col = _meth_table_col_",
-                Py_file_input, topLevelLocal, topLevelLocal);
-        if (ret)
-            Py_DECREF(ret);
-        else
-            PyErr_Print();
-    } else if (Context->inherits("Matrix")) {
-        PyObject *ret = PyRun_String("def cell(*arg):\n"
-                                     "\ttry: return self.cell(arg[0],arg[1])\n"
-                                     "\texcept(IndexError): return self.cell(i,j)\n",
-                                     Py_file_input, topLevelLocal, topLevelLocal);
-        if (ret)
-            Py_DECREF(ret);
-        else
-            PyErr_Print();
-    }
     bool success = false;
-    Py_XDECREF(PyCode);
-    // Simplest case: Code is a single expression
-    PyCode = Py_CompileString(Code.toUtf8().constData(), Name.toUtf8().constData(), Py_eval_input);
+    QString errMsg;
+    {
+        ScriptGil gil;
+        hasOldGlobals = Code.contains("\nglobal ") || (0 == Code.indexOf("global "));
+        PyObject *topLevelLocal = hasOldGlobals ? modLocalDict : modGlobalDict;
 
-    if (PyCode) {
-        success = true;
-    } else if (for_eval) {
-        // Code contains statements (or errors) and we want to get a return
-        // value from it.
-        // So we wrap the code into a function definition,
-        // execute that (as Py_file_input) and store the function object in PyCode.
-        // See http://mail.python.org/pipermail/python-bugs-list/2001-June/005534.html
-        // and http://mail.python.org/pipermail/python-list/2001-June/087605.html
-        // for why there isn't an easier way to do this in Python.
-        PyErr_Clear(); // silently ignore errors
-        PyObject *key, *value;
-#if PY_VERSION_HEX >= 0x02050000
-        Py_ssize_t i = 0;
-#else
-        int i = 0;
-#endif
-        QString signature = "";
-        while (PyDict_Next(topLevelLocal, &i, &key, &value))
-            signature.append(PYUNICODE_AsUTF8(key)).append(",");
-        signature.truncate(signature.length() - 1);
-        QString fdef = "def __doit__(" + signature + "):\n";
-        fdef.append(Code);
-        fdef.replace('\n', "\n\t");
-        PyCode = Py_CompileString(fdef.toUtf8().constData(), Name.toUtf8().constData(),
-                                  Py_file_input);
-        if (PyCode) {
-            PyObject *tmp = PyDict_New();
-            Py_XDECREF(PyEval_EvalCode(PYCodeObject_cast PyCode, topLevelLocal, tmp));
-            Py_DECREF(PyCode);
-            PyCode = PyDict_GetItemString(tmp, "__doit__");
-            Py_XINCREF(PyCode);
-            Py_DECREF(tmp);
+        // Support for the convenient col() and cell() functions.
+        // This can't be done anywhere else, because we need access to the local
+        // variables self, i and j.
+        if (Context && Context->inherits("Table")) {
+            PyObject *ret = PyRun_String(
+                    "def col(c,*arg):\n"
+                    "\ttry: return self.column(type(c)==str and c or c-1).valueAt(arg[0]-1)\n"
+                    "\texcept(IndexError): return self.column(type(c)==str and c or c-1).valueAt(i-1)\n"
+                    "def cell(c,r):\n"
+                    "\treturn self.cell(c,r)\n"
+                    "def tablecol(t,c):\n"
+                    "\treturn self.folder().rootFolder().table(t,True).column(type(c)==str and c or "
+                    "c-1).valueAt(i-1)\n",
+                    Py_file_input, topLevelLocal, topLevelLocal);
+            if (ret)
+                Py_DECREF(ret);
+            else
+                PyErr_Print();
+        } else if (Context && Context->inherits("Matrix")) {
+            PyObject *ret = PyRun_String("def cell(*arg):\n"
+                                         "\ttry: return self.cell(arg[0],arg[1])\n"
+                                         "\texcept(IndexError): return self.cell(i,j)\n",
+                                         Py_file_input, topLevelLocal, topLevelLocal);
+            if (ret)
+                Py_DECREF(ret);
+            else
+                PyErr_Print();
         }
-        success = PyCode != NULL;
-    } else {
-        // Code contains statements (or errors), but we do not need to get
-        // a return value.
-        PyErr_Clear(); // silently ignore errors
+        Py_XDECREF(PyCode);
+        // Simplest case: Code is a single expression
         PyCode = Py_CompileString(Code.toUtf8().constData(), Name.toUtf8().constData(),
-                                  Py_file_input);
-        success = PyCode != NULL;
+                                  Py_eval_input);
+        isExpression = PyCode != nullptr;
+
+        if (PyCode) {
+            success = true;
+            isFunction = false;
+        } else if (for_eval) {
+            // Code contains statements (or errors) and we want to get a return
+            // value from it.
+            // So we wrap the code into a function definition,
+            // execute that (as Py_file_input) and store the function object in PyCode.
+            PyErr_Clear(); // silently ignore errors
+            PyObject *key, *value;
+#if PY_VERSION_HEX >= 0x02050000
+            Py_ssize_t i = 0;
+#else
+            int i = 0;
+#endif
+            static const QSet<QString> pyKeywords = {
+                QStringLiteral("False"),   QStringLiteral("None"),     QStringLiteral("True"),
+                QStringLiteral("and"),     QStringLiteral("as"),       QStringLiteral("assert"),
+                QStringLiteral("async"),   QStringLiteral("await"),    QStringLiteral("break"),
+                QStringLiteral("class"),   QStringLiteral("continue"), QStringLiteral("def"),
+                QStringLiteral("del"),     QStringLiteral("elif"),     QStringLiteral("else"),
+                QStringLiteral("except"),  QStringLiteral("finally"),  QStringLiteral("for"),
+                QStringLiteral("from"),    QStringLiteral("global"),   QStringLiteral("if"),
+                QStringLiteral("import"),  QStringLiteral("in"),       QStringLiteral("is"),
+                QStringLiteral("lambda"),  QStringLiteral("nonlocal"), QStringLiteral("not"),
+                QStringLiteral("or"),      QStringLiteral("pass"),     QStringLiteral("raise"),
+                QStringLiteral("return"),  QStringLiteral("try"),      QStringLiteral("while"),
+                QStringLiteral("with"),    QStringLiteral("yield"),
+            };
+            QStringList params;
+            while (PyDict_Next(topLevelLocal, &i, &key, &value)) {
+                if (!PyUnicode_Check(key) || PyUnicode_IsIdentifier(key) != 1)
+                    continue;
+                const QString k = QString::fromUtf8(PYUNICODE_AsUTF8(key));
+                if (k.isEmpty() || k == QLatin1String("__builtins__") || pyKeywords.contains(k))
+                    continue;
+                params << k;
+            }
+            params << QStringLiteral("**__scidavis_extra__");
+            const QString signature = params.join(QLatin1Char(','));
+            QString fdef = "def __doit__(" + signature + "):\n";
+            fdef.append(Code);
+            fdef.replace('\n', "\n\t");
+            PyCode = Py_CompileString(fdef.toUtf8().constData(), Name.toUtf8().constData(),
+                                      Py_file_input);
+            if (PyCode) {
+                PyObject *tmp = PyDict_New();
+                Py_XDECREF(PyEval_EvalCode(PYCodeObject_cast PyCode, topLevelLocal, tmp));
+                Py_DECREF(PyCode);
+                PyCode = PyDict_GetItemString(tmp, "__doit__");
+                Py_XINCREF(PyCode);
+                Py_DECREF(tmp);
+            }
+            success = PyCode != NULL;
+            isFunction = success && PyCallable_Check(PyCode);
+        } else {
+            // Code contains statements (or errors), but we do not need to get
+            // a return value.
+            PyErr_Clear(); // silently ignore errors
+            PyCode = Py_CompileString(Code.toUtf8().constData(), Name.toUtf8().constData(),
+                                      Py_file_input);
+            success = PyCode != NULL;
+            isFunction = false;
+        }
+        if (!success) {
+            compiled = compileErr;
+            errMsg = env()->errorMsg();
+        } else
+            compiled = isCompiled;
     }
     if (!success) {
-        compiled = compileErr;
         if (batchMode)
-            cerr << env()->errorMsg().toStdString() << endl;
+            cerr << errMsg.toStdString() << endl;
         else
-            emit_error(env()->errorMsg(), 0);
-    } else
-        compiled = isCompiled;
+            emit_error(errMsg, 0);
+    }
     return success;
 }
 
 QVariant PythonScript::eval()
 {
-    if (!isFunction)
+    RunGuard running(this);
+    // An expression compiled with Py_eval_input works for both eval() and exec() (a formula is
+    // evaluated for each row: it must not be compiled for each row);
+    // a statement block compiled with Py_file_input must be recompiled for eval().
+    if (!isFunction && !isExpression && compiled == isCompiled)
         compiled = notCompiled;
     if (compiled != isCompiled && !compile(true))
         return QVariant();
-    PyObject *topLevelGlobal = hasOldGlobals ? env()->globalDict() : modGlobalDict;
-    PyObject *topLevelLocal = hasOldGlobals ? modLocalDict : modGlobalDict;
-    PyObject *pyret;
-    beginStdoutRedirect();
-    if (PyCallable_Check(PyCode)) {
-        PyObject *empty_tuple = PyTuple_New(0);
-        pyret = PyObject_Call(PyCode, empty_tuple, topLevelLocal);
-        Py_DECREF(empty_tuple);
-    } else
-        pyret = PyEval_EvalCode(PYCodeObject_cast PyCode, topLevelGlobal, topLevelLocal);
-    endStdoutRedirect();
-    if (!pyret) {
-        emit_error(env()->errorMsg(), 0);
-        return QVariant();
-    }
 
-    QVariant qret = QVariant();
-    /* None */
-    if (pyret == Py_None)
-        qret = QVariant("");
-    /* numeric types */
-    else if (PyFloat_Check(pyret))
-        qret = QVariant(PyFloat_AS_DOUBLE(pyret));
-    else if (PYLong_Check(pyret))
-        qret = QVariant((qlonglong)PYLong_AsLong(pyret));
-    else if (PyLong_Check(pyret))
-        qret = QVariant((qlonglong)PyLong_AsLongLong(pyret));
-    else if (PyNumber_Check(pyret)) {
-        PyObject *number = PyNumber_Float(pyret);
-        if (number) {
-            qret = QVariant(PyFloat_AS_DOUBLE(number));
-            Py_DECREF(number);
-        }
-        /* bool */
-    } else if (PyBool_Check(pyret))
-        qret = QVariant(pyret == Py_True);
-    // could handle advanced types (such as PyList->QList) here if needed
-    /* fallback: try to convert to (unicode) string */
-    if (!qret.isValid()) {
-#if PY_MAJOR_VERSION >= 3
-        PyObject *pystring = PyObject_Str(pyret);
-#else
-        PyObject *pystring = PyObject_Unicode(pyret);
-#endif
-        if (pystring) {
-#if PY_MAJOR_VERSION >= 3
-            qret = QVariant(QString(PYUNICODE_AsUTF8(pystring)));
-            Py_DECREF(pystring);
-#else
-            PyObject *asUTF8 = PyUnicode_EncodeUTF8(PyUnicode_AS_UNICODE(pystring),
-                                                    PyUnicode_GET_DATA_SIZE(pystring), 0);
-            Py_DECREF(pystring);
-            if (asUTF8) {
-                qret = QVariant(QString::fromUtf8(PyString_AS_STRING(asUTF8)));
-                Py_DECREF(asUTF8);
-            } else if ((pystring = PyObject_Str(pyret))) {
-                qret = QVariant(QString(PyString_AS_STRING(pystring)));
-                Py_DECREF(pystring);
+    QVariant qret;
+    QString errMsg;
+    {
+        ScriptGil gil;
+        PyObject *topLevelGlobal = hasOldGlobals ? env()->globalDict() : modGlobalDict;
+        PyObject *topLevelLocal = hasOldGlobals ? modLocalDict : modGlobalDict;
+        PyObject *pyret = nullptr;
+        beginStdoutRedirect();
+        struct RedirectGuard
+        {
+            PythonScript *self;
+            ~RedirectGuard() { self->endStdoutRedirect(); }
+        } guard { this };
+        if (PyCallable_Check(PyCode)) {
+            PyObject *empty_tuple = PyTuple_New(0);
+            PyObject *kwargs = PyDict_New();
+            if (empty_tuple && kwargs) {
+                PyObject *k = nullptr, *v = nullptr;
+                Py_ssize_t pos = 0;
+                while (PyDict_Next(topLevelLocal, &pos, &k, &v)) {
+                    if (!PyUnicode_Check(k) || PyUnicode_IsIdentifier(k) != 1)
+                        continue;
+                    const char *ks = PYUNICODE_AsUTF8(k);
+                    if (ks && std::strcmp(ks, "__builtins__") == 0)
+                        continue;
+                    PyDict_SetItem(kwargs, k, v);
+                }
+                pyret = PyObject_Call(PyCode, empty_tuple, kwargs);
             }
-#endif
+            Py_XDECREF(kwargs);
+            Py_XDECREF(empty_tuple);
+        } else
+            pyret = PyEval_EvalCode(PYCodeObject_cast PyCode, topLevelGlobal, topLevelLocal);
+        if (!pyret) {
+            errMsg = env()->errorMsg();
+        } else {
+            /* None */
+            if (pyret == Py_None)
+                qret = QVariant("");
+            /* bool (must be checked before PyLong_Check since bool subclasses int in Python 3) */
+            else if (PyBool_Check(pyret))
+                qret = QVariant(pyret == Py_True);
+            /* numeric types */
+            else if (PyFloat_Check(pyret))
+                qret = QVariant(PyFloat_AS_DOUBLE(pyret));
+            else if (PyLong_Check(pyret)) {
+                qlonglong v = PyLong_AsLongLong(pyret);
+                if (v == -1 && PyErr_Occurred())
+                    PyErr_Clear(); // overflow: fall through to string conversion
+                else
+                    qret = QVariant(v);
+            } else if (PyNumber_Check(pyret)) {
+                PyObject *number = PyNumber_Float(pyret);
+                if (number) {
+                    qret = QVariant(PyFloat_AS_DOUBLE(number));
+                    Py_DECREF(number);
+                } else
+                    PyErr_Clear();
+            }
+            /* fallback: try to convert to (unicode) string */
+            if (!qret.isValid()) {
+                PyObject *pystring = PyObject_Str(pyret);
+                if (pystring) {
+                    qret = QVariant(QString::fromUtf8(PYUNICODE_AsUTF8(pystring)));
+                    Py_DECREF(pystring);
+                }
+            }
+            Py_DECREF(pyret);
+            if (PyErr_Occurred()) {
+                errMsg = env()->errorMsg();
+                qret = QVariant();
+            }
         }
     }
-
-    Py_DECREF(pyret);
-    if (PyErr_Occurred()) {
-        emit_error(env()->errorMsg(), 0);
+    if (!errMsg.isEmpty()) {
+        emit_error(errMsg, 0);
         return QVariant();
-    } else
-        return qret;
+    }
+    return qret;
 }
 
 bool PythonScript::exec()
 {
+    RunGuard running(this);
     if (isFunction)
         compiled = notCompiled;
     if (compiled != Script::isCompiled && !compile(false))
         return false;
-    PyObject *topLevelGlobal = hasOldGlobals ? env()->globalDict() : modGlobalDict;
-    PyObject *topLevelLocal = hasOldGlobals ? modLocalDict : modGlobalDict;
-    PyObject *pyret;
-    beginStdoutRedirect();
-    if (PyCallable_Check(PyCode)) {
-        PyObject *empty_tuple = PyTuple_New(0);
-        if (!empty_tuple) {
-            emit_error(env()->errorMsg(), 0);
-            return false;
+
+    bool ok = false;
+    QString errMsg;
+    {
+        ScriptGil gil;
+        PyObject *topLevelGlobal = hasOldGlobals ? env()->globalDict() : modGlobalDict;
+        PyObject *topLevelLocal = hasOldGlobals ? modLocalDict : modGlobalDict;
+        PyObject *pyret = nullptr;
+        beginStdoutRedirect();
+        struct RedirectGuard
+        {
+            PythonScript *self;
+            ~RedirectGuard() { self->endStdoutRedirect(); }
+        } guard { this };
+        if (PyCallable_Check(PyCode)) {
+            PyObject *empty_tuple = PyTuple_New(0);
+            PyObject *kwargs = PyDict_New();
+            if (empty_tuple && kwargs) {
+                PyObject *k = nullptr, *v = nullptr;
+                Py_ssize_t pos = 0;
+                while (PyDict_Next(topLevelLocal, &pos, &k, &v)) {
+                    if (!PyUnicode_Check(k) || PyUnicode_IsIdentifier(k) != 1)
+                        continue;
+                    const char *ks = PYUNICODE_AsUTF8(k);
+                    if (ks && std::strcmp(ks, "__builtins__") == 0)
+                        continue;
+                    PyDict_SetItem(kwargs, k, v);
+                }
+                pyret = PyObject_Call(PyCode, empty_tuple, kwargs);
+            }
+            Py_XDECREF(kwargs);
+            Py_XDECREF(empty_tuple);
+        } else
+            pyret = PyEval_EvalCode(PYCodeObject_cast PyCode, topLevelGlobal, topLevelLocal);
+        if (pyret) {
+            Py_DECREF(pyret);
+            ok = true;
+        } else {
+            errMsg = env()->errorMsg();
         }
-        pyret = PyObject_Call(PyCode, empty_tuple, topLevelLocal);
-        Py_DECREF(empty_tuple);
-    } else
-        pyret = PyEval_EvalCode(PYCodeObject_cast PyCode, topLevelGlobal, topLevelLocal);
-    endStdoutRedirect();
-    if (pyret) {
-        Py_DECREF(pyret);
-        return true;
     }
+    if (ok)
+        return true;
     if (batchMode)
-        cerr << env()->errorMsg().toStdString() << endl;
+        cerr << errMsg.toStdString() << endl;
     else
-        emit_error(env()->errorMsg(), 0);
+        emit_error(errMsg, 0);
 
     return false;
 }
 
 void PythonScript::beginStdoutRedirect()
 {
-    if (!batchMode) {
+    if (!batchMode && env() && env()->sysDict()) {
+        Py_XDECREF(stdoutSave);
+        Py_XDECREF(stderrSave);
         stdoutSave = PyDict_GetItemString(env()->sysDict(), "stdout");
         Py_XINCREF(stdoutSave);
         stderrSave = PyDict_GetItemString(env()->sysDict(), "stderr");
@@ -324,17 +416,28 @@ void PythonScript::beginStdoutRedirect()
 
 void PythonScript::endStdoutRedirect()
 {
-    if (!batchMode && env()) {
-        PyDict_SetItemString(env()->sysDict(), "stdout", stdoutSave);
-        Py_XDECREF(stdoutSave);
-        PyDict_SetItemString(env()->sysDict(), "stderr", stderrSave);
-        Py_XDECREF(stderrSave);
+    if (!batchMode && env() && env()->sysDict()) {
+        if (stdoutSave) {
+            env()->keepNewOutput(stdoutSave);
+            PyDict_SetItemString(env()->sysDict(), "stdout", stdoutSave);
+            Py_DECREF(stdoutSave);
+            stdoutSave = nullptr;
+        }
+        if (stderrSave) {
+            env()->keepNewOutput(stderrSave);
+            PyDict_SetItemString(env()->sysDict(), "stderr", stderrSave);
+            Py_DECREF(stderrSave);
+            stderrSave = nullptr;
+        }
     }
 }
 
 bool PythonScript::setQObject(QObject *val, const char *name)
 {
-    if (!PyDict_Contains(modLocalDict, PYUNICODE_FromString(name)))
+    if (!Py_IsInitialized())
+        return false;
+    ScriptGil gil;
+    if (!PyDict_GetItemString(modLocalDict, name))
         compiled = notCompiled;
     return (env()->setQObject(val, name, modLocalDict)
             && env()->setQObject(val, name, modGlobalDict));
@@ -342,14 +445,20 @@ bool PythonScript::setQObject(QObject *val, const char *name)
 
 bool PythonScript::setInt(int val, const char *name)
 {
-    if (!PyDict_Contains(modLocalDict, PYUNICODE_FromString(name)))
+    if (!Py_IsInitialized())
+        return false;
+    ScriptGil gil;
+    if (!PyDict_GetItemString(modLocalDict, name))
         compiled = notCompiled;
     return (env()->setInt(val, name, modLocalDict) && env()->setInt(val, name, modGlobalDict));
 }
 
 bool PythonScript::setDouble(double val, const char *name)
 {
-    if (!PyDict_Contains(modLocalDict, PYUNICODE_FromString(name)))
+    if (!Py_IsInitialized())
+        return false;
+    ScriptGil gil;
+    if (!PyDict_GetItemString(modLocalDict, name))
         compiled = notCompiled;
     return (env()->setDouble(val, name, modLocalDict)
             && env()->setDouble(val, name, modGlobalDict));

@@ -101,6 +101,7 @@ void MatrixView::init()
     connect(d_hide_button, SIGNAL(pressed()), this, SLOT(toggleControlTabBar()));
     d_control_tabs = new QWidget();
     ui.setupUi(d_control_tabs);
+    ui.type_info->setPalette(QPalette()); // not the hard-coded light grey of the .ui: the theme colours
     updateLocale();
 #if 0 // this seems not to work
 	ui.first_row_spinbox->setMaximum(std::numeric_limits<double>::max());
@@ -126,25 +127,16 @@ void MatrixView::init()
     d_view_widget->setFocusPolicy(Qt::StrongFocus);
     setFocusPolicy(Qt::StrongFocus);
     setFocus();
-#if QT_VERSION >= 0x040300
     d_view_widget->setCornerButtonEnabled(true);
-#endif
 
     d_view_widget->setSelectionMode(QAbstractItemView::ExtendedSelection);
 
     QHeaderView *h_header = d_view_widget->horizontalHeader();
     QHeaderView *v_header = d_view_widget->verticalHeader();
-#if QT_VERSION >= 0x050000
     v_header->setSectionResizeMode(QHeaderView::Interactive);
     h_header->setSectionResizeMode(QHeaderView::Interactive);
     v_header->setSectionsMovable(false);
     h_header->setSectionsMovable(false);
-#else
-    v_header->setResizeMode(QHeaderView::Interactive);
-    h_header->setResizeMode(QHeaderView::Interactive);
-    v_header->setMovable(false);
-    h_header->setMovable(false);
-#endif
     v_header->setDefaultSectionSize(future::Matrix::defaultRowHeight());
     h_header->setDefaultSectionSize(future::Matrix::defaultColumnWidth());
 
@@ -215,12 +207,15 @@ void MatrixView::retranslateStrings()
 {
     d_hide_button->setToolTip(tr("Show/hide control tabs"));
     ui.retranslateUi(d_control_tabs);
+    const int prevFormat = ui.format_box->currentIndex();
     ui.format_box->clear();
     ui.format_box->addItem(tr("Decimal"), QVariant('f'));
     ui.format_box->addItem(tr("Scientific (e)"), QVariant('e'));
     ui.format_box->addItem(tr("Scientific (E)"), QVariant('E'));
     ui.format_box->addItem(tr("Automatic (e)"), QVariant('g'));
     ui.format_box->addItem(tr("Automatic (E)"), QVariant('G'));
+    if (prevFormat >= 0 && prevFormat < ui.format_box->count())
+        ui.format_box->setCurrentIndex(prevFormat);
 }
 
 void MatrixView::advanceCell()
@@ -467,11 +462,15 @@ void MatrixView::applyFormat()
     if (d_matrix) {
         int digits = ui.digits_box->value();
         int format_index = ui.format_box->currentIndex();
-        if (format_index >= 0) {
-            char format = ui.format_box->itemData(format_index).toChar().toLatin1();
-            d_matrix->setNumericFormat(format);
-        }
+        const char format = format_index >= 0
+                ? ui.format_box->itemData(format_index).toChar().toLatin1()
+                : d_matrix->numericFormat();
+        if (format == d_matrix->numericFormat() && digits == d_matrix->displayedDigits())
+            return;
+        d_matrix->beginMacro(tr("%1: set display format").arg(d_matrix->name())); // one step
+        d_matrix->setNumericFormat(format);
         d_matrix->setDisplayedDigits(digits);
+        d_matrix->endMacro();
     }
 }
 
@@ -501,9 +500,10 @@ void MatrixView::handleHorizontalSectionResized(int logicalIndex, int, int newSi
 
     QHeaderView *h_header = d_view_widget->horizontalHeader();
     int cols = d_matrix->columnCount();
-    for (int i = 0; i < cols; i++)
-        if (isColumnSelected(i, true))
-            h_header->resizeSection(i, newSize);
+    if (isColumnSelected(logicalIndex, true)) // the selected ones together, another one alone
+        for (int i = 0; i < cols; i++)
+            if (isColumnSelected(i, true))
+                h_header->resizeSection(i, newSize);
 
     inside = false;
 }
@@ -518,9 +518,10 @@ void MatrixView::handleVerticalSectionResized(int logicalIndex, int, int newSize
 
     QHeaderView *v_header = d_view_widget->verticalHeader();
     int rows = d_matrix->rowCount();
-    for (int i = 0; i < rows; i++)
-        if (isRowSelected(i, true))
-            v_header->resizeSection(i, newSize);
+    if (isRowSelected(logicalIndex, true))
+        for (int i = 0; i < rows; i++)
+            if (isRowSelected(i, true))
+                v_header->resizeSection(i, newSize);
 
     inside = false;
 }

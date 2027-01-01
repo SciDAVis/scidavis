@@ -27,6 +27,7 @@
  *                                                                         *
  ***************************************************************************/
 
+#include "SvgIcon.h"
 #include "TextFormatButtons.h"
 #include "SymbolDialog.h"
 #include <QTextEdit>
@@ -39,26 +40,26 @@ TextFormatButtons::TextFormatButtons(QTextEdit *textEdit, QWidget *parent) : QWi
     connectedTextEdit = textEdit;
 
     QHBoxLayout *layout = new QHBoxLayout(this);
-    layout->setMargin(0);
+    layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
     layout->addStretch();
 
     QFont font = this->font();
     font.setPointSize(14);
 
-    buttonCurve = new QPushButton(QPixmap(":/lineSymbol.xpm"), QString());
+    buttonCurve = new QPushButton(themeIcon("lineSymbol", ":/lineSymbol.xpm"), QString());
     buttonCurve->setMaximumWidth(40);
     buttonCurve->setMinimumHeight(35);
     buttonCurve->setFont(font);
     layout->addWidget(buttonCurve);
 
-    buttonSubscript = new QPushButton(QPixmap(":/index.xpm"), QString());
+    buttonSubscript = new QPushButton(themeIcon("index", ":/index.xpm"), QString());
     buttonSubscript->setMaximumWidth(40);
     buttonSubscript->setMinimumHeight(35);
     buttonSubscript->setFont(font);
     layout->addWidget(buttonSubscript);
 
-    buttonSuperscript = new QPushButton(QPixmap(":/exp.xpm"), QString());
+    buttonSuperscript = new QPushButton(themeIcon("exp", ":/exp.xpm"), QString());
     buttonSuperscript->setMaximumWidth(40);
     buttonSuperscript->setMinimumHeight(35);
     buttonSuperscript->setFont(font);

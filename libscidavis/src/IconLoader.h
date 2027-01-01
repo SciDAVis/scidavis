@@ -43,7 +43,7 @@ public:
         // icons(light or dark) to load using something similer to
         // http://stackoverflow.com/questions/12043187/
         // how-to-check-if-hex-color-is-too-black
-        return static_cast<int>(0.2126 * col.red() + 0.7152 * col.blue() + 0.0722 * col.green());
+        return static_cast<int>(0.2126 * col.red() + 0.7152 * col.green() + 0.0722 * col.blue());
     }
     static int lumen_;
 

@@ -269,7 +269,11 @@ public slots:
 public:
     void importV0x0001XXCreationTime(const QString &str)
     {
-        setCreationTime(QLocale().toDateTime(str));
+        // a date written for the reader (short format, another language) is not read back: keep the
+        // time that is known, an invalid one was saved as an empty string
+        const QDateTime time = QLocale().toDateTime(str);
+        if (time.isValid())
+            setCreationTime(time);
     }
 
 signals:

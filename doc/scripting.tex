@@ -1068,6 +1068,10 @@ for i in range(1, t.numRows()+1):
 	t.setCell(1, i, i**2)
 t.notifyChanges()
 	  </programlisting></para>
+
+        <para>Whole columns can also be moved between a table and a numpy
+        array in one call, for example <literal>t.setCol(3, t.col(1)*2)</literal>;
+        see <xref linkend="Python-numpy"/>.</para>
       </sect3>
 
       <sect3>
@@ -1235,15 +1239,18 @@ l.setScale(int axis, double start, double end, double step=0.0, int majorTicks=5
 type specifies the desired scale type: <varname>0</varname> for <varname>Linear</varname> or <varname>1</varname> for <varname>Log10</varname>
 and <varname>step</varname> defines the size of the interval between the major scale ticks. If not specified (default value is 0.0), the step size is calculated automatically. The other flags should be self-explanatory.</para>
 	  <para>Now, here is how you can export a layer <programlisting width="40">
-l.print()
-l.exportToSVG(filename)
-l.exportToEPS(filename)
-l.exportImage(filename, filetype="PNG", quality=100, transparent=False)
-	  </programlisting> and a graph <programlisting width="40">
-g.print()
-g.exportToSVG(filename)
-g.exportToEPS(filename)
-	  </programlisting></para>
+l.export(filename)                 # the format follows the file extension
+l.exportImage(filename, quality=-1)
+l.exportVector(filename)           # PDF, SVG, ...
+	  </programlisting> and a whole graph window <programlisting width="40">
+g.printDialog()
+g.export(filename)
+g.exportImage(filename, quality=-1)
+g.exportVector(filename)
+g.exportFigure(filename, width_mm)  # figure of a given width, for journals
+g.exportPgfplots(filename)          # LaTeX pgfplots
+	  </programlisting> For a worked example see
+	  <xref linkend="Python-tutorial"/>.</para>
       </sect3>
 
       <sect3>
@@ -1352,6 +1359,540 @@ f.covarianceMatrix("cov")
 	  </programlisting></para>
       </sect3>
     </sect2>
+
+	 <sect2 id="Python-interactive">
+	   <title>Interactive work: scripting console, numpy helpers and IPython</title>
+
+	   <para>Besides notes, which run longer scripts, &appname; has two
+	   places to type Python commands and see the result at once: the
+	   <emphasis>scripting console</emphasis>, a light prompt that is always
+	   available, and the <emphasis>IPython console</emphasis>, a full
+	   IPython session. Both run inside the program and work with the
+	   objects of the open project. A script does not need to know any file
+	   names: it asks for a table by the name shown in the project and gets
+	   the table itself, which stays connected to what you see on the
+	   screen.</para>
+
+	   <sect3 id="Python-console">
+	     <title>The scripting console</title>
+
+	     <para>Show it with <command>View &rarr; Console</command>. The upper
+	     part is the output: everything that scripts and notes print goes
+	     there, and so do the results and errors of the commands you type.
+	     The line below it is the prompt.</para>
+
+	     <itemizedlist>
+	       <listitem><para>Type a command and press <keycap>Enter</keycap> to
+	       run it. <keycap>Up</keycap> and <keycap>Down</keycap> walk through
+	       the commands typed before (the list lasts until the program is
+	       closed).</para></listitem>
+	       <listitem><para>A single expression, for example
+	       <literal>sin(pi/6)</literal> or <literal>t.numRows()</literal>,
+	       prints its value, as in an interactive Python session. Anything
+	       else (an assignment, <literal>import</literal>, a
+	       <literal>for</literal> loop on one line,
+	       <literal>print(...)</literal>) is executed.</para></listitem>
+	       <listitem><para>In Python the names you define stay available in
+	       the following lines: <literal>t = table("Table1")</literal> on
+	       one line, <literal>t.numRows()</literal> on the next. All the
+	       functions and classes of the program are already imported (see
+	       <xref linkend="Python-API-Intro"/>), and so are the functions of
+	       <literal>math</literal> and, if SciPy is present,
+	       <literal>scipy.special</literal>.</para></listitem>
+	       <listitem><para>Errors are printed in the output with the
+	       traceback, no dialog opens. The line number refers to the typed
+	       command (<literal>&lt;console&gt;:1</literal>).</para></listitem>
+	       <listitem><para>The console speaks the language chosen in
+	       <command>Scripting &rarr; Scripting Language</command>. With
+	       muParser a typed expression is calculated and its value
+	       printed. When the language is changed, or after
+	       <command>Scripting &rarr; Restart Scripting</command>, the variables
+	       of the console are forgotten.</para></listitem>
+	     </itemizedlist>
+
+	     <para>The console is meant for short checks and quick
+	     calculations. For work that needs history across sessions, tab
+	     completion, help on objects and multi-line editing, use the IPython
+	     console below; for scripts that you want to keep, write them in a
+	     note (<keycap>Ctrl+J</keycap> runs the current line or selection,
+	     <keycap>Ctrl+Shift+J</keycap> the whole note).</para>
+	   </sect3>
+
+	   <sect3 id="Python-numpy">
+	     <title>Moving data between tables and numpy</title>
+
+	     <para>The program adds a few methods to every table so that whole
+	     columns can be handled as numpy arrays, without loops over cells.
+	     They need numpy, which is part of the bundled Python; without
+	     numpy <function>col</function> returns an ordinary list. Columns
+	     are given either by their number, counted from 1 as in
+	     <function>cell()</function>, or by their name (a string). Rows are
+	     always all rows of the table.</para>
+
+	     <variablelist>
+	       <varlistentry>
+	         <term><function>t.col(c)</function></term>
+	         <listitem><para>Returns column <varname>c</varname> as a numpy
+	         array of floats. If the column is shorter than the table, the
+	         missing cells are <literal>nan</literal>. Text and date columns
+	         are not converted.</para></listitem>
+	       </varlistentry>
+	       <varlistentry>
+	         <term><function>t.setCol(c, values)</function></term>
+	         <listitem><para>Writes a sequence or an array into column
+	         <varname>c</varname>, converting the values to floats. If there
+	         are more values than the table has rows, the rows are added.</para></listitem>
+	       </varlistentry>
+	       <varlistentry>
+	         <term><function>t.array()</function></term>
+	         <listitem><para>Returns the whole table as a two-dimensional
+	         array, one table row per array row.</para></listitem>
+	       </varlistentry>
+	       <varlistentry>
+	         <term><function>t.setArray(a)</function></term>
+	         <listitem><para>Fills the table from a two-dimensional array
+	         (rows &times; columns). The number of rows is set to the number
+	         of array rows, and columns are added if the array has more of
+	         them than the table.</para></listitem>
+	       </varlistentry>
+	       <varlistentry>
+	         <term><function>t.names()</function></term>
+	         <listitem><para>Returns the list of column names.</para></listitem>
+	       </varlistentry>
+	       <varlistentry>
+	         <term><function>t.setNames(names)</function></term>
+	         <listitem><para>Renames the first <literal>len(names)</literal>
+	         columns, for example
+	         <literal>t.setNames(["x", "y"])</literal>.</para></listitem>
+	       </varlistentry>
+	     </variablelist>
+
+	     <para>A typical session: take the table
+	     <literal>Table1</literal> from the project, compute something with
+	     numpy, store it in a new column and plot it. The names of the
+	     columns in <function>plot()</function> are
+	     <literal>tablename_columnname</literal>.
+	     <programlisting width="40">
+t = table("Table1")
+x, y = t.col(1), t.col(2)
+print(y.max(), y.min(), y.mean())        # statistics of a column
+t.setNumCols(4)                          # add two columns for the results
+t.setNames(["t", "signal", "spectrum", "freq"])
+spec = np.abs(np.fft.rfft(y))
+t.setCol("spectrum", spec)
+t.setCol("freq", np.fft.rfftfreq(len(y), x[1] - x[0]))
+plot(t, "Table1_spectrum", 0)            # 0 = line, 1 = symbols, 2 = line and symbols
+	     </programlisting> A new table can be created from arrays in the same
+	     way: <programlisting width="40">
+t = newTable("demo", 2, 60)              # name, number of columns, number of rows
+x = np.linspace(0, 6*np.pi, 60)
+t.setCol(1, x)
+t.setCol(2, np.sin(x)*np.exp(-x/8))
+t.setNames(["x", "y"])
+g = plot(t, "demo_y", 2)
+	     </programlisting></para>
+
+	     <para>For a quick look at some numbers there is
+	     <function>quick(x, y)</function> (or <function>quick(y)</function>,
+	     with the index as x). It puts the data into a new table and draws a
+	     graph of the program, in one call, and returns the graph. The
+	     optional arguments are <varname>name</varname> (the table name,
+	     default <literal>Quick</literal>) and <varname>style</varname> (0
+	     line, 1 symbols, 2 line and symbols, the default).
+	     <programlisting width="40">
+x = np.linspace(0, 10, 200)
+quick(x, np.sinc(x))                       # table "Quick" and its graph
+quick(np.cumsum(np.random.randn(500)), name="walk", style=0)
+	     </programlisting> Because the result is an ordinary table and
+	     graph, it can be edited, fitted and exported like any other.</para>
+
+	     <para>The older methods <function>cell()</function>,
+	     <function>setCell()</function>, <function>text()</function>,
+	     <function>colName()</function> and
+	     <function>setColName()</function> still work but are marked
+	     deprecated (Python prints a <literal>DeprecationWarning</literal>);
+	     the methods above and the <classname>Column</classname> objects
+	     (<function>t.column(i)</function>, 0-based) do not trigger it.
+	     Numeric changes made from a script appear in the table at once;
+	     call <function>t.notifyChanges()</function> if other windows should
+	     be told that the table was changed.</para>
+	   </sect3>
+
+	   <sect3 id="Python-cells">
+	     <title>Cells in notes</title>
+
+	     <para>A longer script in a note can be cut into <emphasis>cells</emphasis>
+	     and run piece by piece, as in Spyder or Visual Studio Code. A cell
+	     starts with a line that begins with <literal># %%</literal>, optionally
+	     followed by a title, and lasts until the next such line (or the end of
+	     the note). The separator lines are shown in bold, the code before the
+	     first one is a cell as well. A note without any <literal># %%</literal>
+	     line is a single cell.
+	     <programlisting width="40">
+# %% Load the data
+t = table("Table1")
+y = t.col(2)
+
+# %% Smooth it
+k = np.ones(5) / 5
+t.setCol(3, np.convolve(y, k, mode="same"))
+
+# %% Look at it
+g = plot(t, "Table1_3", 2)
+	     </programlisting></para>
+
+	     <para>The commands work on the cell that holds the text cursor (they
+	     are in the context menu of the note):</para>
+
+	     <variablelist>
+	       <varlistentry>
+	         <term><keycap>Shift+Enter</keycap>: Run Cell and Advance</term>
+	         <listitem><para>Runs the cell and puts the cursor in the next one,
+	         so repeated presses walk through the script.</para></listitem>
+	       </varlistentry>
+	       <varlistentry>
+	         <term><keycap>Alt+Enter</keycap>: Run Cell</term>
+	         <listitem><para>Runs the cell and leaves the cursor where it
+	         is.</para></listitem>
+	       </varlistentry>
+	       <varlistentry>
+	         <term><keycap>Ctrl+Alt+Enter</keycap>: Send to IPython Console</term>
+	         <listitem><para>Sends the selected text, or else the cell, to the
+	         IPython console, where it is shown and run as if typed; see below.
+	         The console is opened if it is not shown, and the keyboard
+	         focus stays in the note.</para></listitem>
+	       </varlistentry>
+	     </variablelist>
+
+	     <para>The existing commands remain: <keycap>Ctrl+J</keycap> runs the
+	     current line or the selection, <keycap>Ctrl+Shift+J</keycap> the whole
+	     note, <keycap>Ctrl+Enter</keycap> evaluates an expression.</para>
+
+	     <para>The text that a cell prints is written into the note, below
+	     the cell, as comment lines that start with <literal>#&gt;</literal>
+	     (errors as well). A cell that ran without an error is shaded green,
+	     one that failed red. When the cell is run again, its old
+	     <literal>#&gt;</literal> lines are removed first, so the output
+	     does not pile up and is never run as code. Cells run in the note's own
+	     namespace, which is kept between runs: a variable made in one cell is
+	     visible in the next one. This namespace is <emphasis>not</emphasis> the
+	     one of the IPython console: to continue in IPython with what is
+	     written in a note, send the cells there with
+	     <keycap>Ctrl+Alt+Enter</keycap>. The note stays the place where the
+	     script is kept (it is saved with the project), and the console
+	     the place to try things out.</para>
+	   </sect3>
+
+	   <sect3 id="Python-ipython">
+	     <title>The IPython console</title>
+
+	     <para>IPython is the interactive Python shell used in most
+	     scientific work. In &appname; it is built into the program:
+	     <command>Scripting &rarr; IPython Console</command> opens it. It is
+	     the same Python as in the notes and the scripting console, with the
+	     same project objects, but with IPython's input editing (several
+	     lines at once, auto-indent), command history that you can search,
+	     tab completion of names and attributes, <literal>?</literal> help
+	     (<literal>t.setCol?</literal>), the %-commands such as
+	     <literal>%timeit</literal> or <literal>%who</literal>, and colored
+	     tracebacks.</para>
+
+	     <para><emphasis>Where it appears.</emphasis> The submenu offers three
+	     places, and you can switch between them at any time; the console and
+	     all its variables stay as they are. The mark in the menu shows where
+	     the console is now (no mark while it is closed), and the last choice
+	     is remembered in <filename>scidavis.ini</filename> (key
+	     <literal>IPythonMode</literal>).</para>
+
+	     <para><emphasis>What is kept.</emphasis> Closing the console tab
+	     does not lose anything, but closing the program used to. Now every
+	     command you type is written to
+	     <filename>userdata/console/history.py</filename> in the program's folder (cells
+	     <literal># %%</literal>), and the Up and Down keys also reach the
+	     commands of earlier sessions. When the project is saved, the
+	     commands typed since the last time are added to the note
+	     <literal>IPython_session</literal>: it is an ordinary note, so it is
+	     listed in the project explorer, saved with the project, and you can
+	     run it (<command>Execute All</command>) or send a single cell back
+	     to the console with <keycap>Ctrl+Alt+Enter</keycap>. Magic lines
+	     (<literal>%...</literal>) and shell escapes (<literal>!...</literal>)
+	     are commented out in the note so that it stays valid Python. If you
+	     close the project with commands that are not in a note yet, the
+	     program asks whether to keep them there;
+	     <command>Scripting &rarr; IPython Console &rarr; Save the console
+	     commands to a note</command> does the same by hand. Code that was
+	     sent to the console from a note is not added again (it is already in
+	     that note).</para>
+
+	     <itemizedlist>
+	       <listitem><para><emphasis>In a separate window</emphasis>: a
+	       floating window above the main window. It can be moved to
+	       another monitor and put beside a table or a graph.</para></listitem>
+	       <listitem><para><emphasis>In a tab</emphasis>: a tab in the row of
+	       tabs with the tables and graphs, filling the whole work area, like
+	       any other window of the project. Closing the tab removes it from
+	       the row but the console is kept; choosing the mode again brings it
+	       back with its variables.</para></listitem>
+	       <listitem><para><emphasis>In a panel at the bottom</emphasis>: the
+	       console is docked under the work area, so a table or a graph and
+	       the console are visible together. The panel can be torn off to
+	       float, and its height changed with the splitter.</para></listitem>
+	     </itemizedlist>
+
+	     <para><emphasis>What the console knows.</emphasis> It starts with the
+	     names that scripts have: the classes of the program (the
+	     <classname>Table</classname>, <classname>Matrix</classname>,
+	     <classname>Graph</classname> ... of
+	     <xref linkend="Python-API"/>), the functions
+	     <function>table</function>, <function>newTable</function>,
+	     <function>matrix</function>, <function>newMatrix</function>,
+	     <function>graph</function>, <function>newGraph</function>,
+	     <function>note</function>, <function>newNote</function>,
+	     <function>plot</function> and the other functions listed in
+	     <xref linkend="Python-API-Intro"/>, the object
+	     <varname>scidavis</varname> (with <varname>scidavis.app</varname>),
+	     the mathematical functions, and numpy as <varname>np</varname>. The
+	     table helpers of the previous section work in it. Because the
+	     kernel lives inside the program, there is no copying: when the console
+	     changes a table, you see it change; when you edit a cell, the console
+	     reads the new value.
+	     <programlisting width="40">
+In [1]: t = table("Table1")
+In [2]: t.names()
+Out[2]: ['t', 'damped', 'envelope']
+In [3]: np.corrcoef(t.col("damped"), t.col("envelope"))[0, 1]
+In [4]: g = plot(t, "Table1_damped", 0)
+In [5]: g.setTitle("damped oscillation")
+	     </programlisting></para>
+
+	     <para><emphasis>Things to know.</emphasis></para>
+	     <itemizedlist>
+	       <listitem><para>The console runs in the same thread as the whole
+	       program. A long calculation, an endless loop or a
+	       <function>time.sleep()</function> freezes the windows until it is
+	       finished.</para></listitem>
+	       <listitem><para>A command that opens a window (for example
+	       <function>newTable</function> or <function>plot</function>) does
+	       not take the keyboard from the console: after each command the
+	       focus returns to it, and in the tab mode its tab is activated
+	       again.</para></listitem>
+	       <listitem><para>The variables of the console are not saved in the
+	       project. Keep what must survive in tables or in a note. The
+	       console history is also not kept between runs of the
+	       program.</para></listitem>
+	       <listitem><para><command>Scripting &rarr; Restart Scripting</command>
+	       restarts the scripting environment of notes and the scripting
+	       console but not the IPython console: its variables stay. To start
+	       clean, use <literal>%reset</literal> in the IPython console, or
+	       restart the program.</para></listitem>
+	       <listitem><para>The colors follow the light or dark theme that was
+	       active when the console was first opened.</para></listitem>
+	       <listitem><para>matplotlib is not part of the standard bundle (it
+	       adds about 60 MB). Plots are made with the program's own graphs
+	       (<function>plot()</function>, <function>quick()</function>), which
+	       keep their connection to the table. A build that wants matplotlib
+	       can include it, see below. With it, run
+	       <literal>%matplotlib qt</literal> once in the IPython console, and
+	       <literal>plt.plot(...)</literal> opens an interactive figure window
+	       next to the program. (The <literal>inline</literal> mode, which
+	       would draw the figure inside the console, does not work in this
+	       console.)</para></listitem>
+	     </itemizedlist>
+
+	     <para><emphasis>If the item is missing or does not start.</emphasis>
+	     The menu item exists only when the folder <filename>python</filename>
+	     with Python and the IPython packages is next to the program and the
+	     plugin <filename>plugins/console</filename> is there and switched on
+	     (Scripting > Plugins > Manage plugins). If you delete the <filename>python</filename> folder, the
+	     program still starts, with muParser only. When the console cannot
+	     start, a message explains it; errors that happen later inside the
+	     console windows (not in your commands) are written to
+	     <filename>userdata/console/errors.log</filename> in the program's
+	     folder.</para>
+	   </sect3>
+
+	   <sect3 id="Python-tutorial">
+	     <title>Tutorial: from a table to a figure in IPython</title>
+
+	     <para>This walk-through does a small but complete piece of work
+	     from the IPython console: it creates a table with a noisy
+	     measurement, calculates with numpy, plots the result, fits a
+	     curve, and exports the figure. Everything happens on the live
+	     project, so each step can be watched in the table and graph windows
+	     as it is typed. Open the console with
+	     <command>Scripting &rarr; IPython Console</command> and type the
+	     blocks below one after another (the same text also runs as a
+	     script in a note, or cell by cell, see
+	     <xref linkend="Python-cells"/>). The examples were run as shown.</para>
+
+	     <para><emphasis>1. A table with data.</emphasis> A new table is
+	     created, its columns are named, and two columns are filled from
+	     numpy arrays. (With your own data, take the table that is already in
+	     the project instead: <literal>t = table("Table1")</literal>, and
+	     read a column with <literal>t.col("signal")</literal>.)</para>
+	     <programlisting width="40">
+t = newTable("Decay", 4, 120)             # name, columns, rows
+t.setNames(["t", "signal", "smooth", "residual"])
+
+x = np.linspace(0, 6, 120)
+rng = np.random.default_rng(3)
+y = 2.0*np.exp(-x/1.5) + 0.1 + 0.04*rng.standard_normal(x.size)
+t.setCol("t", x)
+t.setCol("signal", y)
+	     </programlisting>
+
+	     <para>The table window <literal>Decay</literal> appears with 120
+	     rows. <function>newTable</function> takes the name, the number of
+	     columns and the number of rows; <function>setNames</function>
+	     renames the first columns; <function>setCol</function> writes a
+	     whole column, by name or by number counted from 1.</para>
+
+	     <para><emphasis>2. Calculate with numpy.</emphasis> The data are
+	     read back from the table (they could have been edited by hand in
+	     the meantime), a smoothed copy and the residual are computed, and
+	     both are stored in the empty columns.</para>
+	     <programlisting width="40">
+k = np.ones(7) / 7                       # moving average over 7 points
+padded = np.pad(y, 3, mode="edge")       # repeat the end values, so the ends do not sag
+smooth = np.convolve(padded, k, mode="valid")
+t.setCol("smooth", smooth)
+t.setCol("residual", y - smooth)
+print(y.mean(), y.std(), (y - smooth).std())
+	     </programlisting>
+
+	     <para>All numpy functions work on the columns; the results go back
+	     with <function>setCol</function>, and the table updates at once
+	     together with every graph that uses it.</para>
+
+	     <para><emphasis>3. Plot.</emphasis> <function>plot(table, column,
+	     type)</function> makes a new graph window. The column is given as
+	     <literal>tablename_columnname</literal>. The graph has one or more
+	     <emphasis>layers</emphasis>; titles, scales and curves belong to a
+	     layer, which is obtained with <function>activeLayer()</function>.</para>
+	     <programlisting width="40">
+g = plot(t, "Decay_signal", 1)            # 1 = symbols
+l = g.activeLayer()                      # the plot area inside the graph window
+l.insertCurve(t, "Decay_smooth", 0)      # add a second curve, as a line
+l.setTitle("Relaxation")
+l.setXTitle("t (s)")
+l.setYTitle("signal (a.u.)")
+l.setScale(Layer.Bottom, 0, 6)           # x axis from 0 to 6
+	     </programlisting>
+
+	     <para>The curves stay connected to the table: change a cell of
+	     <literal>signal</literal>, or run <function>setCol</function> again,
+	     and the graph redraws. <function>l.numCurves()</function> tells how
+	     many curves the layer has. To plot several columns at once, give a
+	     tuple of names: <literal>plot(t, ("Decay_signal",
+	     "Decay_smooth"), 0)</literal>.</para>
+
+	     <para><emphasis>4. Fit.</emphasis> A fit object is made for a layer
+	     and the name of a curve in it, as in the menu
+	     <command>Analysis &rarr; Fit</command>; the fitted curve is added to
+	     the graph.</para>
+	     <programlisting width="40">
+f = ExponentialFit(l, "Decay_signal")     # y0 + A*exp(-x/t)
+f.guessInitialValues()
+f.fit()
+print(f.formula())
+print(f.results())                       # (A, t, y0)
+print(f.errors())
+print(f.rSquare())
+pt = f.parametersTable("DecayFit")       # the same numbers as a table of the project
+	     </programlisting>
+
+	     <para>The numbers printed for the data above are
+	     <literal>A = 1.997 &plusmn; 0.016</literal>,
+	     <literal>t = 1.504 &plusmn; 0.014</literal>,
+	     <literal>y0 = 0.098 &plusmn; 0.010</literal>, <literal>R&sup2; =
+	     0.997</literal>, close to the values 2, 1.5 and 0.1 that were used
+	     to make the data. Other fit classes are listed in the section
+	     <emphasis>Fitting</emphasis> above (<function>LinearFit</function>,
+	     <function>GaussFit</function>, <function>PolynomialFit</function>
+	     ...); <function>f.setInitialValues(...)</function> sets the start
+	     values by hand when <function>guessInitialValues()</function> is
+	     not enough.</para>
+
+	     <para><emphasis>5. Export.</emphasis> The graph window and the
+	     table can be written to files, in the current folder of the
+	     program or at a full path. <function>exportFigure</function> sets
+	     the width of the figure in millimetres, which is the way to get
+	     the text size right for a journal; <function>exportPgfplots</function>
+	     writes a <literal>.tex</literal> file for LaTeX and the
+	     <literal>.dat</literal> files with the curves next to it.</para>
+	     <programlisting width="40">
+g.exportImage("decay.png")                # raster image
+g.exportVector("decay.pdf")              # vector graphics
+g.exportFigure("decay-journal.pdf", 80)  # 80 mm wide, for a journal column
+g.exportPgfplots("decay.tex")            # LaTeX, pgfplots
+t.exportASCII("decay.txt")               # the data
+	     </programlisting>
+
+	     <para><emphasis>6. Find existing objects.</emphasis> Windows of
+	     the project are found by the name shown in the project explorer,
+	     which is what you need when the project was opened from a file or
+	     built by hand. The default names follow the language of the
+	     program (for example <literal>Table1</literal> and
+	     <literal>Graph1</literal> in English), so ask the object for its
+	     name instead of typing it in a script that others will run.</para>
+	     <programlisting width="40">
+t = table("Decay")                       # a table of the project, by its name
+g = graph("Graph1")                      # a graph window, by its name
+print(t.numRows(), t.names(), g.name())
+	     </programlisting>
+
+	     <para><emphasis>Useful calls at a glance.</emphasis></para>
+	     <variablelist>
+	       <varlistentry><term><function>table(name)</function>, <function>matrix(name)</function>, <function>graph(name)</function>, <function>note(name)</function></term>
+	       <listitem><para>The window of the project with this name, or
+	       <literal>None</literal>.</para></listitem></varlistentry>
+	       <varlistentry><term><function>t.col(c)</function>, <function>t.setCol(c, values)</function></term>
+	       <listitem><para>A column as a numpy array and back
+	       (<xref linkend="Python-numpy"/>).</para></listitem></varlistentry>
+	       <varlistentry><term><function>plot(t, column, type)</function>, <function>quick(x, y)</function></term>
+	       <listitem><para>A graph from a column, or in one call from
+	       arrays.</para></listitem></varlistentry>
+	       <varlistentry><term><function>l.insertCurve(t, column, type)</function>, <function>l.removeCurve(name)</function></term>
+	       <listitem><para>Add or remove a curve of a layer.</para></listitem></varlistentry>
+	       <varlistentry><term><function>l.setTitle</function>, <function>setXTitle</function>, <function>setYTitle</function>, <function>setLegend</function>, <function>setScale</function></term>
+	       <listitem><para>Texts and axis scales of a layer.</para></listitem></varlistentry>
+	       <varlistentry><term><function>g.addLayer()</function>, <function>g.layer(n)</function>, <function>g.arrangeLayers(fit, userSize)</function></term>
+	       <listitem><para>Several plots in one graph window.</para></listitem></varlistentry>
+	       <varlistentry><term><function>g.exportImage</function>, <function>exportVector</function>, <function>exportFigure</function>, <function>exportPgfplots</function></term>
+	       <listitem><para>Write the graph to a file.</para></listitem></varlistentry>
+	     </variablelist>
+
+	     <para>The complete list of classes and methods is in the section
+	     <xref linkend="Python-API"/>.</para>
+	   </sect3>
+
+	   <sect3 id="Python-bundle">
+	     <title>For people who build the program</title>
+
+	     <para>The script <filename>dist.sh</filename> assembles the folder
+	     <filename>dist</filename>. With Python scripting enabled it copies
+	     the Python standard library and the packages PyQt5, numpy and
+	     SciPy into <filename>dist/python</filename>, and also IPython,
+	     ipykernel, qtconsole, jupyter_client, pyzmq, jedi, prompt_toolkit,
+	     pygments and their small dependencies (about 30 MB more). The
+	     packages come from the MSYS2 UCRT64 installation:
+	     <programlisting width="40">
+pacman -S mingw-w64-ucrt-x86_64-python-ipython \
+          mingw-w64-ucrt-x86_64-python-qtconsole \
+          mingw-w64-ucrt-x86_64-python-ipykernel \
+          mingw-w64-ucrt-x86_64-python-jupyter_client
+WITH_IPYTHON=0 bash dist.sh      # leave IPython out (about 30 MB smaller)
+WITH_MATPLOTLIB=1 bash dist.sh   # add matplotlib (about 60 MB more; needs
+                                 # pacman -S mingw-w64-ucrt-x86_64-python-matplotlib)
+WITH_PYTHON=0  bash dist.sh      # no Python at all
+	     </programlisting> The files <filename>scidavisrc.py</filename>
+	     (the table helpers above are defined there),
+	     <filename>scidavisUtil.py</filename> and the helpers of the
+	     plugins are copied to the folder <filename>pylib</filename>. The IPython console is created by
+	     <filename>plugins/console/scidavisIPython.py</filename> as a Qt widget and put into a
+	     window, a tab or a dock by the program itself.</para>
+	   </sect3>
+	 </sect2>
 
 	 <sect2 id="Python-API">
 		 <title>API documentation</title>

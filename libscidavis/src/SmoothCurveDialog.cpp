@@ -109,7 +109,7 @@ SmoothCurveDialog::SmoothCurveDialog(int method, QWidget *parent, Qt::WindowFlag
 
     connect(btnSmooth, SIGNAL(clicked()), this, SLOT(smooth()));
     connect(buttonCancel, SIGNAL(clicked()), this, SLOT(reject()));
-    connect(boxName, SIGNAL(activated(const QString &)), this,
+    connect(boxName, SIGNAL(textActivated(const QString &)), this,
             SLOT(activateCurve(const QString &)));
 }
 
@@ -131,6 +131,8 @@ void SmoothCurveDialog::smooth()
 void SmoothCurveDialog::setGraph(Graph *g)
 {
     graph = g;
+    // the dialog has nothing to work with once the graph is deleted
+    connect(g, &QObject::destroyed, this, &QWidget::close);
     boxName->addItems(g->analysableCurvesList());
     activateCurve(boxName->currentText());
 }

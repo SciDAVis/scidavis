@@ -30,6 +30,7 @@
 #define ERRORBARS_H
 
 #include "PlotCurve.h"
+#include "QwtCompat.h"
 #include <qwt_plot.h>
 
 //! Error bars curve
@@ -43,11 +44,11 @@ public:
 
     void copy(const QwtErrorPlotCurve *e);
 
-    QwtDoubleRect boundingRect() const;
+    QRectF boundingRect() const;
 
     double errorValue(int i);
-    QwtArray<double> errors() { return err; };
-    void setErrors(const QwtArray<double> &data) { err = data; };
+    QVector<double> errors() { return err; };
+    void setErrors(const QVector<double> &data) { err = data; };
 
     int capLength() { return cap; };
     void setCapLength(int t) { cap = t; };
@@ -86,14 +87,13 @@ public:
     virtual bool loadData();
 
 private:
-    virtual void draw(QPainter *painter, const QwtScaleMap &xMap, const QwtScaleMap &yMap, int from,
-                      int to) const;
+    void drawSeries(QPainter *painter, const QwtScaleMap &xMap, const QwtScaleMap &yMap, const QRectF &canvasRect, int from, int to) const override;
 
     void drawErrorBars(QPainter *painter, const QwtScaleMap &xMap, const QwtScaleMap &yMap,
-                       int from, int to) const;
+                       const QRectF &canvasRect, int from, int to) const;
 
     //! Stores the error bar values
-    QwtArray<double> err;
+    QVector<double> err;
 
     //! Orientation of the bars: Horizontal or Vertical
     int type;

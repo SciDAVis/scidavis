@@ -550,3 +550,18 @@
   </figure>
 </sect1>
 
+<sect1 id="sec-research-tools">
+<title>Plugins and tools for measurements</title>
+
+<para>The plugins below are in the <emphasis>Analysis</emphasis> menu. They are switched on or off, installed from a zip archive and removed in Scripting, Plugins, Manage plugins. How to write one is described in plugins/README.md of the source code. They need the Python part of the program.</para>
+<itemizedlist>
+<listitem><para>Fit workbench: add one or more data sets, choose or type a function and press Fit. A parameter marked as shared has one value for all sets. The residuals, the confidence or prediction band and a LaTeX table of the results are in the same window.</para></listitem>
+<listitem><para>Error propagation: type a formula such as U/I and choose the columns with the values and the errors. Two columns are added, the result and its error. A unit written in square brackets in a column comment, for example voltage [mV], is used to check the formula; prefixes do not rescale the numbers.</para></listitem>
+<listitem><para>Peak fitting: peaks are found automatically, a click adds one and a right click removes it; the baseline is fitted together with them.</para></listitem>
+<listitem><para>Batch fit of files: the same function is fitted to many text files, one row of parameters for each file.</para></listitem>
+<listitem><para>Figure style and panel labels: fonts and lines for print, axis titles with units, labels (a), (b), (c) for the active graph.</para></listitem>
+<listitem><para>Symbolic regression: a search for a formula that describes the data (experimental).</para></listitem>
+</itemizedlist>
+<para>Table, Reload from the source file reads the imported file again: columns with formulas are recalculated and the graphs follow. Scripting, Record steps to a journal writes imports, column formulas, renames, reloads and fits as Python code to the note Journal; run the note to repeat them. Other steps, such as typed values or the look of a graph, are not recorded.</para>
+<para>Ctrl+Shift+P finds any menu command by a part of its name. In a note Ctrl+F and Ctrl+H open find and replace, F3 goes to the next match.</para>
+</sect1>

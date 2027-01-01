@@ -4,7 +4,7 @@
 --------------------------------------------------------------------
         Copyright            : (C) 2006 by Ion Vasilief
         Email (use @ for *)  : ion_vasilief*yahoo.fr
-        Description          : A QwtLinearColorMap Editor Widget
+        Description          : A LinearColorMap Editor Widget
  ***************************************************************************/
 
 /***************************************************************************
@@ -29,6 +29,7 @@
 #define COLORMAPEDITOR_H
 
 #include <QWidget>
+#include "QwtCompat.h"
 #include <qwt_color_map.h>
 
 class QPushButton;
@@ -42,8 +43,8 @@ class ColorMapEditor : public QWidget
 public:
     ColorMapEditor(QWidget *parent = 0);
 
-    QwtLinearColorMap colorMap() { return color_map; };
-    void setColorMap(const QwtLinearColorMap &map);
+    LinearColorMap colorMap() { return color_map; };
+    void setColorMap(const LinearColorMap &map);
 
     void setRange(double min, double max);
 
@@ -64,7 +65,7 @@ private:
     QCheckBox *scaleColorsBox;
 
     //! Color map object
-    QwtLinearColorMap color_map;
+    LinearColorMap color_map;
 
     //! Levels range
     double min_val, max_val;

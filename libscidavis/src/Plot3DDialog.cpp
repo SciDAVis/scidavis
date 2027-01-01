@@ -34,6 +34,7 @@
 #include "MyParser.h"
 #include "SymbolDialog.h"
 
+#include <QSignalBlocker>
 #include <QListWidget>
 #include <QLineEdit>
 #include <QLayout>
@@ -48,10 +49,16 @@
 #include <QWidgetList>
 #include <QFileDialog>
 #include <QGroupBox>
-#include <QFontDialog>
+#include "SavedFont.h"
 #include <QColorDialog>
 
 #include <qwt3d_color.h>
+
+// Fifteen digits are enough to read; a limit nobody changed keeps all of them, see updatePlot()
+static QString shown(const QString &number)
+{
+    return QString::number(number.toDouble(), 'g', 15);
+}
 
 Plot3DDialog::Plot3DDialog(QWidget *parent, Qt::WindowFlags fl) : QDialog(parent, fl)
 {
@@ -657,7 +664,7 @@ QColor Plot3DDialog::pickTitleColor()
 void Plot3DDialog::pickTitleFont()
 {
     bool ok;
-    QFont font = QFontDialog::getFont(&ok, titleFont, this);
+    QFont font = askFont(&ok, titleFont, this);
     if (ok) {
         titleFont = font;
     } else {
@@ -668,7 +675,7 @@ void Plot3DDialog::pickTitleFont()
 void Plot3DDialog::pickNumbersFont()
 {
     bool ok;
-    QFont font = QFontDialog::getFont(&ok, numbersFont, this);
+    QFont font = askFont(&ok, numbersFont, this);
     if (ok) {
         numbersFont = font;
     } else {
@@ -693,8 +700,8 @@ void Plot3DDialog::setAxesLabels(const QStringList &list)
 void Plot3DDialog::setScales(const QStringList &list)
 {
     scales = list;
-    boxFrom->setText(scales[0]);
-    boxTo->setText(scales[1]);
+    boxFrom->setText(shown(scales[0]));
+    boxTo->setText(shown(scales[1]));
     boxMajors->setValue(scales[2].toInt());
     boxMinors->setValue(scales[3].toInt());
     boxType->setCurrentIndex(scales[4].toInt());
@@ -709,8 +716,8 @@ void Plot3DDialog::setAxesTickLengths(const QStringList &list)
 
 void Plot3DDialog::viewScaleLimits(int axis)
 {
-    boxFrom->setText(scales[5 * axis + 0]);
-    boxTo->setText(scales[5 * axis + 1]);
+    boxFrom->setText(shown(scales[5 * axis + 0]));
+    boxTo->setText(shown(scales[5 * axis + 1]));
     boxMajors->setValue(scales[5 * axis + 2].toInt());
     boxMinors->setValue(scales[5 * axis + 3].toInt());
     boxType->setCurrentIndex(scales[5 * axis + 4].toInt());
@@ -767,13 +774,26 @@ void Plot3DDialog::showLegend(bool show)
     boxLegend->setChecked(show);
 }
 
+void Plot3DDialog::applyScaling()
+{
+    // the boxes show a rounded number: a scale nobody changed keeps all its digits
+    auto scale = [](const QDoubleSpinBox *box, double old) {
+        const double v = box->value() * 0.01;
+        return qAbs(v - old) < 0.00006 ? old : v; // two decimals of a percent
+    };
+    if (d_plot)
+        emit updateZoom(scale(boxZoom, d_plot->zoom()));
+    if (d_plot)
+        emit updateScaling(scale(boxXScale, d_plot->xScale()), scale(boxYScale, d_plot->yScale()),
+                           scale(boxZScale, d_plot->zScale()));
+}
+
 void Plot3DDialog::changeZoom(double)
 {
     if (generalDialog->currentWidget() != (QWidget *)general)
         return;
 
-    emit updateZoom(boxZoom->value() * 0.01);
-    emit updateScaling(boxXScale->value(), boxYScale->value() * 0.01, boxZScale->value() * 0.01);
+    applyScaling();
 }
 
 void Plot3DDialog::changeTransparency(int val)
@@ -819,9 +839,7 @@ bool Plot3DDialog::updatePlot()
         emit updateResolution(boxResolution->value());
         emit showColorLegend(boxLegend->isChecked());
         emit setNumbersFont(numbersFont);
-        emit updateZoom(boxZoom->value() * 0.01);
-        emit updateScaling(boxXScale->value() * 0.01, boxYScale->value() * 0.01,
-                           boxZScale->value() * 0.01);
+        applyScaling();
     }
 
     if (generalDialog->currentWidget() == (QWidget *)scale) {
@@ -850,6 +868,11 @@ bool Plot3DDialog::updatePlot()
             error = true;
             return false;
         }
+
+        if (boxFrom->text() == shown(scales[5 * axis]))
+            start = scales[5 * axis].toDouble();
+        if (boxTo->text() == shown(scales[5 * axis + 1]))
+            end = scales[5 * axis + 1].toDouble();
 
         if (start >= end) {
             QMessageBox::critical(0, tr("Input error"),
@@ -880,8 +903,8 @@ QStringList Plot3DDialog::scaleOptions(int axis, double start, double end, const
     Q_ASSERT(0 <= axis);
     Q_ASSERT(5 * axis + 4 < scales.size());
     QStringList l;
-    l << QString::number(start);
-    l << QString::number(end);
+    l << QString::number(start, 'g', QLocale::FloatingPointShortest);
+    l << QString::number(end, 'g', QLocale::FloatingPointShortest);
     l << majors;
     l << minors;
     l << QString::number(boxType->currentIndex());
@@ -909,7 +932,7 @@ void Plot3DDialog::pickAxisLabelFont()
     QFont font;
     switch (axesList2->currentRow()) {
     case 0:
-        font = QFontDialog::getFont(&ok, xAxisFont, this);
+        font = askFont(&ok, xAxisFont, this);
         if (ok)
             xAxisFont = font;
         else
@@ -917,7 +940,7 @@ void Plot3DDialog::pickAxisLabelFont()
         break;
 
     case 1:
-        font = QFontDialog::getFont(&ok, yAxisFont, this);
+        font = askFont(&ok, yAxisFont, this);
         if (ok)
             yAxisFont = font;
         else
@@ -925,7 +948,7 @@ void Plot3DDialog::pickAxisLabelFont()
         break;
 
     case 2:
-        font = QFontDialog::getFont(&ok, zAxisFont, this);
+        font = askFont(&ok, zAxisFont, this);
         if (ok)
             zAxisFont = font;
         else
@@ -955,7 +978,8 @@ QFont Plot3DDialog::axisFont(int axis)
 
 void Plot3DDialog::setTransparency(double t)
 {
-    boxTransparency->setValue(int(100 * t));
+    const QSignalBlocker blocker(boxTransparency); // shown, not changed
+    boxTransparency->setValue(qRound(100 * t));
 }
 
 void Plot3DDialog::setResolution(int r)
@@ -988,6 +1012,13 @@ void Plot3DDialog::showTitleTab()
 void Plot3DDialog::showAxisTab()
 {
     generalDialog->setCurrentIndex(1);
+}
+
+void Plot3DDialog::setPlot(Graph3D *plot)
+{
+    d_plot = plot;
+    // the dialog has nothing to work with once the plot is deleted
+    connect(plot, &QObject::destroyed, this, &QWidget::close);
 }
 
 Plot3DDialog::~Plot3DDialog() { }

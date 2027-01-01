@@ -32,7 +32,9 @@
 
 #include "Script.h"
 #include "QStringStdString.h"
+#include <QtCore/QHash>
 #include <QtCore/QMap>
+#include <QtCore/QPointer>
 #include <muParser.h>
 
 class QByteArray;
@@ -54,7 +56,7 @@ public:
 public slots:
     bool compile(bool asFunction = true) override;
     QVariant eval() override;
-    bool exec() override { return eval().isValid(); }
+    bool exec() override;
     bool setQObject(QObject *value, const char *name) override
     {
         Q_UNUSED(value);
@@ -84,6 +86,8 @@ protected:
 private:
     mu::Parser m_parser;
     QMap<QString, double> m_variables;
+    QHash<QString, QPointer<QObject>> m_colCache;
+    double *m_varI = nullptr;
 
     static MuParserScript *s_currentInstance;
 };

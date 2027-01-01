@@ -69,8 +69,13 @@ class MultiLayer : public MyWidget
     Q_OBJECT
 
 public:
+    //! Another style of the program has frames of another width: between these two calls the layers keep
+    //! their size, then the window is made larger or smaller by the difference.
+    QSize holdLayers();
+    void releaseLayers(const QSize &size);
     MultiLayer(const QString &label, QWidget *parent = 0, const QString name = QString(),
                Qt::WindowFlags f = Qt::Widget);
+    ~MultiLayer() override;
     QWidgetList graphPtrs() { return graphsList; };
     Graph *layer(int num);
     QWidgetList layerWidgets() const { return graphsList; }
@@ -168,6 +173,12 @@ public slots:
     void exportImage(const QString &fileName, int quality = -1);
     void exportSVG(const QString &fname);
     void exportPDF(const QString &fname);
+    //! Export at a real figure size (journal column width): the layers are laid out at
+    //! widthMm x heightMm (screen 96 dpi), fonts and line widths keep their size, then drawn to a
+    //! PDF/SVG page of exactly that size. heightMm <= 0 keeps the aspect ratio of the window.
+    void exportFigure(const QString &fileName, double widthMm, double heightMm, bool color = true);
+    //! Active layer -> standalone pgfplots .tex (+ <name>_<n>.dat tables).
+    void exportPgfplots(const QString &fileName);
     void exportVector(const QString &fileName, int res = 0, bool color = true,
                       bool keepAspect = true, QPageSize pageSize = QPageSize(QPageSize::Custom),
                       QPageLayout::Orientation orientation = QPageLayout::Portrait);
@@ -219,7 +230,9 @@ signals:
 
 private:
     void resizeLayers(const QResizeEvent *re);
-    void resizeLayers(const QSize &size, const QSize &oldSize, bool scaleFonts);
+    void resizeLayers(const QSize &size, const QSize &oldSize, bool scaleFonts,
+                      bool modified = true);
+    bool d_hold_layers = false;
     QSize lastSize; // workaround for resize layers after hide/minimize
 
     Graph *active_graph;

@@ -29,6 +29,8 @@
  *   Boston, MA  02110-1301  USA                                           *
  *                                                                         *
  ***************************************************************************/
+#include "ApplicationWindow.h"
+#include "SvgIcon.h"
 #include "Folder.h"
 
 #include <qobject.h>
@@ -46,11 +48,12 @@
 #include <QDropEvent>
 #include <QMouseEvent>
 #include <QDrag>
+#include <QHeaderView>
 
-Folder::Folder(const QString &name) : d_active_window(0)
+Folder::Folder(const QString &name) : d_active_window(0), myFolderListItem(nullptr)
 {
     QObject::setObjectName(name);
-    birthdate = QLocale().toString(QDateTime::currentDateTime());
+    birthdate = ApplicationWindow::localizedDateTime(QDateTime::currentDateTime());
 
     // FIXME: This doesn't work anymore in Qt4, need alternative method
     // lstWindows.setAutoDelete( true );
@@ -124,26 +127,16 @@ MyWidget *Folder::findWindow(const QString &s, bool windowNames, bool labels, bo
             QString name = w->name();
             if (partialMatch && name.startsWith(s, cs))
                 return w;
-            else if (caseSensitive && name == s)
+            else if (name.compare(s, cs) == 0)
                 return w;
-            else {
-                QString text = s;
-                if (name == text.toLower())
-                    return w;
-            }
         }
 
         if (labels) {
             QString label = w->windowLabel();
             if (partialMatch && label.startsWith(s, cs))
                 return w;
-            else if (caseSensitive && label == s)
+            else if (label.compare(s, cs) == 0)
                 return w;
-            else {
-                QString text = s;
-                if (label == text.toLower())
-                    return w;
-            }
         }
     }
     return 0;
@@ -202,9 +195,9 @@ FolderListItem::FolderListItem(FolderListItem *parent, Folder *f)
 void FolderListItem::setActive(bool o)
 {
     if (o)
-        setIcon(0, QIcon(QPixmap(":/folder_open.xpm")));
+        setIcon(0, themeIcon("folder_open", ":/folder_open.xpm"));
     else
-        setIcon(0, QIcon(QPixmap(":/folder_closed.xpm")));
+        setIcon(0, themeIcon("folder_closed", ":/folder_closed.xpm"));
 
     setSelected(o);
 }
@@ -255,6 +248,7 @@ FolderListView::FolderListView(const QString &name) : mousePressed(false)
     setAcceptDrops(true);
     viewport()->setAcceptDrops(true);
     setDropIndicatorShown(true);
+    setDragDropOverwriteMode(true); // things are dropped on a folder, not between the lines
 }
 
 void FolderListView::startDrag(Qt::DropActions supportedActions)
@@ -268,9 +262,9 @@ void FolderListView::startDrag(Qt::DropActions supportedActions)
 
     QPixmap pix;
     if (item->type() == FolderListItem::FolderType)
-        pix = QPixmap(":/folder_closed.xpm");
+        pix = themeIcon("folder_closed", ":/folder_closed.xpm").pixmap(QSize(24, 24));
     else
-        pix = item->icon(0).pixmap(QSize());
+        pix = item->icon(0).pixmap(QSize(24, 24));
 
     QDrag *drag = new QDrag(viewport());
     drag->setPixmap(pix);
@@ -289,17 +283,23 @@ void FolderListView::startDrag(Qt::DropActions supportedActions)
     drag->exec(supportedActions);
 }
 
+void FolderListView::dragMoveEvent(QDragMoveEvent *e)
+{
+    QTreeWidget::dragMoveEvent(e); // scrolls, shows the place
+    QTreeWidgetItem *dest = itemAt(e->position().toPoint());
+    if (dest && dest->type() == FolderListItem::FolderType)
+        e->accept();
+    else
+        e->ignore(); // the mouse pointer tells that nothing can be dropped here
+}
+
 void FolderListView::dropEvent(QDropEvent *e)
 {
     QTreeWidgetItem *dest = itemAt(e->pos());
     if (dest && dest->type() == FolderListItem::FolderType) {
-        if (dropIndicatorPosition() != QAbstractItemView::OnItem) {
-            e->ignore();
-        } else {
-            emit dropItems(dest);
-            e->accept();
-            this->setState(QAbstractItemView::NoState); // hack to clear DraggingState
-        }
+        e->accept();
+        this->setState(QAbstractItemView::NoState); // hack to clear DraggingState
+        emit dropItems(dest);
         mousePressed = false;
     } else
         e->ignore();
@@ -313,11 +313,17 @@ void FolderListView::keyPressEvent(QKeyEvent *e)
     }
     QTreeWidgetItem *item = currentItem();
     if (!item) {
-        QTreeWidget::keyPressEvent(e);
+        if (e->key() == Qt::Key_Backspace) // an empty folder
+            emit goUp();
+        else
+            QTreeWidget::keyPressEvent(e);
         return;
     }
 
-    if (item->type() == FolderListItem::FolderType
+    if (e->key() == Qt::Key_Backspace) {
+        emit goUp();
+        e->accept();
+    } else if (item->type() >= QTreeWidgetItem::UserType
         && (e->key() == Qt::Key_Enter || e->key() == Qt::Key_Return)) {
         emit itemDoubleClicked(item, 0);
         e->accept();
@@ -331,7 +337,8 @@ void FolderListView::keyPressEvent(QKeyEvent *e)
     } else if (e->key() == Qt::Key_F7) {
         emit addFolderItem();
         e->accept();
-    } else if (e->key() == Qt::Key_F8) {
+    } else if (e->key() == Qt::Key_F8 || (e->key() == Qt::Key_Delete && !e->isAutoRepeat())) {
+        // Del comes here when "Delete Selection" is off: no window is active (all are hidden)
         emit deleteSelection();
         e->accept();
     } else
@@ -345,16 +352,35 @@ void FolderListView::mouseDoubleClickEvent(QMouseEvent *e)
         return;
     }
 
+    if (d_ignoreDouble) {
+        d_ignoreDouble = false;
+        e->accept();
+        return;
+    }
+
     QTreeWidget::mouseDoubleClickEvent(e);
 }
 
 void FolderListView::mousePressEvent(QMouseEvent *e)
 {
+    d_ignoreDouble = false;
     QTreeWidget::mousePressEvent(e);
     if (e->button() == Qt::LeftButton) {
         presspos = e->pos();
         mousePressed = true;
     }
+}
+
+void FolderListView::mouseReleaseEvent(QMouseEvent *e)
+{
+    QTreeWidget::mouseReleaseEvent(e); // a click on one of several chosen lines chooses this one
+    const bool click = mousePressed && e->button() == Qt::LeftButton;
+    mousePressed = false;
+    if (!click)
+        return;
+    QTreeWidgetItem *item = itemAt(e->pos());
+    if (item && item == itemAt(presspos))
+        emit itemReleased(item);
 }
 
 void FolderListView::mouseMoveEvent(QMouseEvent *e)
@@ -365,6 +391,20 @@ void FolderListView::mouseMoveEvent(QMouseEvent *e)
         QTreeWidgetItem *item = itemAt(presspos);
         if (item)
             startDrag();
+    }
+}
+
+void FolderListView::updateGeometries()
+{
+    QTreeWidget::updateGeometries();
+    if (columnCount() != 1)
+        return;
+    // The tree of folders. Its only column fills the width (a click beside a short name counts too), but a
+    // name that is longer has its full width, and a scroll bar: a stretched column would cut it.
+    const bool fits = sizeHintForColumn(0) <= viewport()->width();
+    if (header()->stretchLastSection() != fits) {
+        header()->setStretchLastSection(fits);
+        header()->setSectionResizeMode(QHeaderView::ResizeToContents); // measures at once
     }
 }
 

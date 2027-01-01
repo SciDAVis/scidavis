@@ -38,7 +38,7 @@
 #include <QLabel>
 #include <QSpinBox>
 
-CurveRangeDialog::CurveRangeDialog(QWidget *parent, Qt::WindowFlags fl) : QDialog(parent, fl)
+CurveRangeDialog::CurveRangeDialog(QWidget *parent, Qt::WindowFlags fl) : QDialog(parent, fl), d_curve(nullptr)
 {
     setWindowTitle(tr("Plot range"));
 
@@ -81,6 +81,10 @@ void CurveRangeDialog::accept()
 {
     if (!d_curve)
         return;
+    if (!d_graph || d_graph->curveIndex(d_curve) < 0) { // removed while the dialog was open
+        close();
+        return;
+    }
 
     int start = boxStart->value() - 1;
     int end = boxEnd->value() - 1;
@@ -96,6 +100,8 @@ void CurveRangeDialog::setCurveToModify(Graph *g, int curve)
         return;
 
     d_graph = g;
+    // the dialog has nothing to work with once the graph is deleted
+    connect(g, &QObject::destroyed, this, &QWidget::close);
     d_curve = (DataCurve *)d_graph->curve(curve);
     if (!d_curve)
         return;

@@ -46,7 +46,7 @@ CanvasPicker::CanvasPicker(Graph *graph) : QObject(graph)
 
     plotWidget = graph->plotWidget();
 
-    QwtPlotCanvas *canvas = plotWidget->canvas();
+    QwtPlotCanvas *canvas = plotWidget->plotCanvas();
     canvas->installEventFilter(this);
 }
 
@@ -86,8 +86,7 @@ bool CanvasPicker::eventFilter(QObject *object, QEvent *e)
             d_editing_marker = 0;
         }
 
-        if (plot()->markerSelected())
-            plot()->deselectMarker();
+        plot()->deselect(); // the markers and the frame around a title
 
         return !(me->modifiers() & Qt::ShiftModifier);
     } break;
@@ -216,7 +215,7 @@ void CanvasPicker::drawLineMarker(const QPoint &point, bool endArrow)
     ArrowMarker mrk;
     mrk.attach(plotWidget);
 
-    int clw = plotWidget->canvas()->lineWidth();
+    int clw = plotWidget->plotCanvas()->lineWidth();
     mrk.setStartPoint(QPoint(startLinePoint.x() + clw, startLinePoint.y() + clw));
     mrk.setEndPoint(QPoint(point.x() + clw, point.y() + clw));
     mrk.setWidth(1);

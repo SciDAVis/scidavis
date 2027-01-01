@@ -134,17 +134,17 @@ void SurfaceDialog::clearList()
 
 void SurfaceDialog::setFunction(const QString &s)
 {
-    boxFunction->setItemText(boxFunction->currentIndex(), s);
+    boxFunction->setCurrentText(s);
 }
 
 void SurfaceDialog::setLimits(double xs, double xe, double ys, double ye, double zs, double ze)
 {
-    boxXFrom->setText(QString::number(xs));
-    boxXTo->setText(QString::number(xe));
-    boxYFrom->setText(QString::number(ys));
-    boxYTo->setText(QString::number(ye));
-    boxZFrom->setText(QString::number(zs));
-    boxZTo->setText(QString::number(ze));
+    boxXFrom->setText(QString::number(xs, 'g', 15));
+    boxXTo->setText(QString::number(xe, 'g', 15));
+    boxYFrom->setText(QString::number(ys, 'g', 15));
+    boxYTo->setText(QString::number(ye, 'g', 15));
+    boxZFrom->setText(QString::number(zs, 'g', 15));
+    boxZTo->setText(QString::number(ze, 'g', 15));
 }
 
 void SurfaceDialog::accept()

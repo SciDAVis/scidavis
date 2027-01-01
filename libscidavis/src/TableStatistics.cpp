@@ -38,12 +38,32 @@
 #include <QList>
 #include <QMenu>
 #include <QContextMenuEvent>
-#include <gsl/gsl_vector.h>
 #include <gsl/gsl_statistics.h>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <numeric>
+
+namespace {
+//! The numbers are calculated again whenever the base changes, so they stay out of the undo history:
+//! there they would be undone instead of the change of the base, and cut off what can be redone.
+class NotUndoable
+{
+public:
+    explicit NotUndoable(::future::Table *t) : d_table(t) { d_table->setUndoable(false); }
+    ~NotUndoable() { d_table->setUndoable(true); }
+
+private:
+    ::future::Table *d_table;
+};
+
+const double none = std::numeric_limits<double>::quiet_NaN();
+}
 
 TableStatistics::TableStatistics(ScriptingEnv *env, QWidget *parent, Table *base, Type t,
                                  QList<int> targets)
-    : Table(env, 1, 1, "", parent, ""), d_base(base), d_type(t), d_targets(targets)
+    : Table(env, 1, 1, "", parent, ""), d_type(t)
 {
 #ifdef LEGACY_CODE_0_2_x
     static_cast<TableModel *>(d_view_widget->model())->setReadOnly(true);
@@ -81,10 +101,13 @@ TableStatistics::TableStatistics(ScriptingEnv *env, QWidget *parent, Table *base
 
 #endif
     setCaptionPolicy(MyWidget::Both);
+    if (!base)
+        return;
+
+    d_future_table->setRowCount(targets.size());
     if (d_type == TableStatistics::StatRow) {
-        setName(QString(d_base->name()) + "-" + tr("RowStats"));
+        setName(QString(base->name()) + "-" + tr("RowStats"));
         setWindowLabel(tr("Row Statistics of %1").arg(base->name()));
-        d_future_table->setRowCount(d_targets.size());
         d_future_table->setColumnCount(9);
         setColName(0, tr("Row"));
         setColName(1, tr("Cols"));
@@ -112,12 +135,9 @@ TableStatistics::TableStatistics(ScriptingEnv *env, QWidget *parent, Table *base
         Q_ASSERT(pFilter != NULL);
         pFilter->setNumDigits(0);
         pFilter->setNumericFormat('f');
-
-        update(d_base, QString());
     } else if (d_type == TableStatistics::StatColumn) {
-        setName(QString(d_base->name()) + "-" + tr("ColStats"));
+        setName(QString(base->name()) + "-" + tr("ColStats"));
         setWindowLabel(tr("Column Statistics of %1").arg(base->name()));
-        d_future_table->setRowCount(d_targets.size());
         d_future_table->setColumnCount(11);
         setColName(0, tr("Col"));
         setColName(1, tr("Rows"));
@@ -150,181 +170,158 @@ TableStatistics::TableStatistics(ScriptingEnv *env, QWidget *parent, Table *base
         Q_ASSERT(pFilter != NULL);
         pFilter->setNumDigits(0);
         pFilter->setNumericFormat('f');
-
-        for (int i = 0; i < d_targets.size(); i++)
-            update(d_base, d_base->colName(d_targets.at(i)));
     }
     setColPlotDesignation(0, SciDAVis::X);
+    attach(base, t, targets);
+}
+
+void TableStatistics::attach(Table *base, Type type, const QList<int> &targets)
+{
+    d_base = base;
+    d_type = type;
+    d_targets.clear();
+    d_columns.clear();
+    for (int i : targets) {
+        if (d_type == StatRow)
+            d_targets << i;
+        else if (i >= 0 && i < base->numCols())
+            d_columns << base->column(i);
+    }
+    connect(base, &Table::modifiedData, this, &TableStatistics::update);
+    connect(base, &Table::changedColHeader, this, &TableStatistics::renameCol);
+    connect(base, &Table::removedCol, this, &TableStatistics::removeCol);
+    connect(base->d_future_table, &::future::Table::columnsInserted, this, &TableStatistics::restoreCols);
+    restoreCols();
+}
+
+QList<Column *> TableStatistics::shownColumns() const
+{
+    QList<Column *> shown;
+    for (const auto &c : d_columns)
+        if (c && d_base && d_base->d_future_table && d_base->d_future_table->columnIndex(c) >= 0)
+            shown << c;
+    return shown;
+}
+
+void TableStatistics::show(int col, int destRow, double value)
+{
+    if (std::isnan(value))
+        column(col)->setInvalid(destRow, true);
+    else
+        column(col)->setValueAt(destRow, value);
+}
+
+void TableStatistics::showMeans(int destRow, const std::vector<double> &data)
+{
+    const size_t n = data.size();
+    show(2, destRow, n > 0 ? gsl_stats_mean(data.data(), 1, n) : none);
+    // one value has no deviation
+    show(3, destRow, n > 1 ? gsl_stats_sd(data.data(), 1, n) : none);
+    show(4, destRow, n > 1 ? gsl_stats_variance(data.data(), 1, n) : none);
+    show(5, destRow, n > 0 ? std::accumulate(data.begin(), data.end(), 0.0) : none);
+}
+
+void TableStatistics::updateRow(int destRow)
+{
+    const int srcRow = d_targets[destRow];
+    std::vector<double> data;
+    for (int i = 0; i < d_base->numCols(); i++) {
+        const Column *col = d_base->column(i);
+        if (col->columnMode() == SciDAVis::ColumnMode::Numeric && srcRow < col->rowCount()
+            && !col->isInvalid(srcRow) && !std::isnan(col->valueAt(srcRow)))
+            data.push_back(col->valueAt(srcRow));
+    }
+    column(0)->setValueAt(destRow, srcRow + 1);
+    column(1)->setValueAt(destRow, d_base->numCols());
+    showMeans(destRow, data);
+    show(6, destRow, data.empty() ? none : *std::max_element(data.begin(), data.end()));
+    show(7, destRow, data.empty() ? none : *std::min_element(data.begin(), data.end()));
+    column(8)->setValueAt(destRow, double(data.size()));
+}
+
+void TableStatistics::updateColumn(int destRow, Column *col)
+{
+    std::vector<double> data;
+    std::vector<int> rows;
+    if (col->columnMode() == SciDAVis::ColumnMode::Numeric)
+        for (int i = 0; i < col->rowCount(); i++)
+            if (!col->isInvalid(i) && !std::isnan(col->valueAt(i))) {
+                data.push_back(col->valueAt(i));
+                rows.push_back(i + 1);
+            }
+    column(0)->setTextAt(destRow, col->name());
+    column(1)->setTextAt(destRow, "[1:" + QString::number(col->rowCount()) + "]");
+    showMeans(destRow, data);
+    // max_element and min_element give the first of equal values
+    const auto max = std::max_element(data.begin(), data.end()), min = std::min_element(data.begin(), data.end());
+    const bool any = !data.empty();
+    show(6, destRow, any ? rows[max - data.begin()] : none);
+    show(7, destRow, any ? *max : none);
+    show(8, destRow, any ? rows[min - data.begin()] : none);
+    show(9, destRow, any ? *min : none);
+    column(10)->setValueAt(destRow, double(data.size()));
 }
 
 void TableStatistics::update(Table *t, const QString &colName)
 {
-    if (t != d_base)
+    if (!d_base || t != d_base || numCols() < (d_type == StatRow ? 9 : 11))
         return;
 
-    if (d_type == TableStatistics::StatRow) {
-        int columns = d_base->numCols();
-        if (columns > 0) {
-
-            for (int destRow = 0; destRow < d_targets.size(); destRow++) {
-                int srcRow = d_targets[destRow];
-
-                QList<int> validCells;
-                for (int col = 0; col < columns; col++) {
-                    if (d_base->column(col)->rowCount() > srcRow
-                        && d_base->column(col)->columnMode() == SciDAVis::ColumnMode::Numeric
-                        && !d_base->column(col)->isInvalid(srcRow))
-                        validCells.append(col);
-                }
-
-                column(0)->setValueAt(destRow, srcRow + 1);
-                column(1)->setValueAt(destRow, columns);
-                if (validCells.count() > 0) {
-                    double *data = new double[validCells.count()];
-                    gsl_vector *y = gsl_vector_alloc(validCells.count());
-
-                    int index = 0;
-                    foreach (int col, validCells) {
-                        double val = d_base->column(col)->valueAt(srcRow);
-                        gsl_vector_set(y, index, val);
-                        data[index++] = val;
-                    }
-                    double mean = gsl_stats_mean(data, 1, validCells.count());
-                    double min, max;
-                    gsl_vector_minmax(y, &min, &max);
-
-                    column(2)->setValueAt(destRow, mean);
-                    column(3)->setValueAt(destRow, gsl_stats_sd(data, 1, validCells.count()));
-                    column(4)->setValueAt(destRow, gsl_stats_variance(data, 1, validCells.count()));
-                    column(5)->setValueAt(destRow, mean * validCells.count());
-                    column(6)->setValueAt(destRow, max);
-                    column(7)->setValueAt(destRow, min);
-                    column(8)->setValueAt(destRow, validCells.count());
-
-                    gsl_vector_free(y);
-                    delete[] data;
-                } else {
-                    for (int i = 2; i < 8; i++)
-                        column(i)->setInvalid(destRow, true);
-                    column(8)->setValueAt(destRow, 0);
-                }
-            }
-        }
-    } else if (d_type == TableStatistics::StatColumn) {
-        for (int destRow = 0; destRow < d_targets.size(); destRow++) {
-            if (colName == QString(d_base->name()) + "_" + d_base->colLabel(d_targets[destRow])) {
-                int colIndex = d_base->colIndex(colName);
-                Column *col = d_base->column(colIndex);
-
-                if (col->columnMode() != SciDAVis::ColumnMode::Numeric)
-                    return;
-
-                int rows = col->rowCount();
-                if (rows == 0)
-                    return;
-
-                QList<int> validCells;
-                for (int row = 0; row < rows; ++row) {
-                    if (!col->isInvalid(row))
-                        validCells.append(row);
-                }
-                if (validCells.count() == 0)
-                    return;
-
-                double *data = new double[validCells.count()];
-                gsl_vector *y = gsl_vector_alloc(validCells.count());
-
-                int minIndex = validCells.at(0);
-                int maxIndex = validCells.at(0);
-                double val = col->valueAt(validCells.at(0));
-                gsl_vector_set(y, 0, val);
-                data[0] = val;
-                double min = val, max = val;
-                int index = 0;
-                foreach (int row, validCells) {
-                    if (index > 0) {
-                        val = col->valueAt(row);
-                        gsl_vector_set(y, index, val);
-                        data[index] = val;
-                        if (val < min) {
-                            min = val;
-                            minIndex = row;
-                        }
-                        if (val > max) {
-                            max = val;
-                            maxIndex = row;
-                        }
-                    }
-                    index++;
-                }
-                double mean = gsl_stats_mean(data, 1, validCells.count());
-
-                column(0)->setTextAt(destRow, d_base->colLabel(colIndex));
-                column(1)->setTextAt(destRow, "[1:" + QString::number(rows) + "]");
-                column(2)->setValueAt(destRow, mean);
-                column(3)->setValueAt(destRow, gsl_stats_sd(data, 1, validCells.count()));
-                column(4)->setValueAt(destRow, gsl_stats_variance(data, 1, validCells.count()));
-                column(5)->setValueAt(destRow, mean * validCells.count());
-                column(6)->setValueAt(destRow, maxIndex + 1);
-                column(7)->setValueAt(destRow, max);
-                column(8)->setValueAt(destRow, minIndex + 1);
-                column(9)->setValueAt(destRow, min);
-                column(10)->setValueAt(destRow, validCells.count());
-
-                gsl_vector_free(y);
-                delete[] data;
-            }
-        }
+    const NotUndoable guard(d_future_table);
+    if (d_type == StatRow) {
+        for (int i = 0; i < d_targets.size(); i++)
+            updateRow(i);
+    } else {
+        const QList<Column *> shown = shownColumns();
+        for (int i = 0; i < shown.size(); i++)
+            if (colName.isEmpty() || colName == d_base->colName(d_base->d_future_table->columnIndex(shown[i])))
+                updateColumn(i, shown[i]);
     }
 
     for (int i = 0; i < numCols(); i++)
         emit modifiedData(this, Table::colName(i));
 }
 
-void TableStatistics::renameCol(const QString &from, const QString &to)
+void TableStatistics::renameCol(const QString &, const QString &)
 {
-    if (d_type == TableStatistics::StatRow)
+    if (d_type == StatRow || numCols() < 1)
         return;
-    for (int c = 0; c < d_targets.size(); c++)
-        if (from == QString(d_base->name()) + "_" + text(c, 0)) {
-            column(0)->setTextAt(c, to.section('_', 1, 1));
-            return;
-        }
+    const NotUndoable guard(d_future_table);
+    const QList<Column *> shown = shownColumns();
+    for (int i = 0; i < shown.size(); i++)
+        column(0)->setTextAt(i, shown[i]->name());
 }
 
-void TableStatistics::removeCol(const QString &col)
+void TableStatistics::removeCol(const QString &)
 {
-    if (d_type == TableStatistics::StatRow) {
-        update(d_base, col);
+    // the name in the signal is of the column that took the place of the removed one
+    restoreCols();
+}
+
+void TableStatistics::restoreCols()
+{
+    if (!d_base || !d_base->d_future_table)
         return;
+    {
+        const NotUndoable guard(d_future_table);
+        d_future_table->setRowCount(d_type == StatRow ? d_targets.size() : shownColumns().size());
     }
-    for (int c = 0; c < d_targets.size(); c++)
-        if (col == QString(d_base->name()) + "_" + text(c, 0)) {
-            d_targets.removeAll(d_targets.at(c));
-            d_future_table->removeRows(c, 1);
-            return;
-        }
+    update(d_base, QString());
 }
 
-QString TableStatistics::saveToString(const QString &geometry)
+QString TableStatistics::sourceLine() const
 {
-    QString s = "<TableStatistics>\n";
-    s += QString(name()) + "\t";
-    s += QString(d_base->name()) + "\t";
-    s += QString(d_type == StatRow ? "row" : "col") + "\t";
-    s += birthDate() + "\n";
-    s += "Targets";
-    for (QList<int>::iterator i = d_targets.begin(); i != d_targets.end(); ++i)
-        s += "\t" + QString::number(*i);
-    s += "\n";
-    s += geometry;
-    s += saveHeader();
-    s += saveColumnWidths();
-    s += saveCommands();
-    s += saveColumnTypes();
-    s += saveComments();
-    s += "WindowLabel\t" + windowLabel() + "\t" + QString::number(captionPolicy()) + "\n";
-    return s + "</TableStatistics>\n";
+    if (!d_base)
+        return QString();
+    QString s = "<StatisticsOf>\t" + d_base->name() + "\t" + (d_type == StatRow ? "row" : "col");
+    if (d_type == StatRow) {
+        for (int i : d_targets)
+            s += "\t" + QString::number(i);
+    } else {
+        for (Column *c : shownColumns())
+            s += "\t" + QString::number(d_base->d_future_table->columnIndex(c));
+    }
+    return s + "\n";
 }
 
 #ifdef LEGACY_CODE_0_2_x

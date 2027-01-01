@@ -377,6 +377,8 @@ class Matrix::Private
 {
 public:
     Private(Matrix *owner);
+    Private(const Private &) = delete;
+    Private &operator=(const Private &) = delete;
     //! Insert columns before column number 'before'
     /**
      * If 'first' is equal to the current number of columns,
@@ -457,6 +459,8 @@ public:
     void setYEnd(double y);
     void setRowHeight(int row, int height) { d_row_heights[row] = height; }
     void setColumnWidth(int col, int width) { d_column_widths[col] = width; }
+    //! The sizes were changed behind the view (Undo of a removal)
+    void showSizes();
     int rowHeight(int row) const { return d_row_heights.at(row); }
     int columnWidth(int col) const { return d_column_widths.at(col); }
     //! Enable/disable the emission of dataChanged signals.

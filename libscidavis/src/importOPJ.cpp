@@ -34,7 +34,8 @@
 #include "future/core/datatypes/Double2StringFilter.h"
 #include "future/core/datatypes/DateTime2StringFilter.h"
 
-#include <QRegExp>
+#include <QRegularExpression>
+#include "RegexUtil.h"
 #include <QApplication>
 #include <QMessageBox>
 #include <QDockWidget>
@@ -52,9 +53,9 @@
 
 bool ImportOPJ::setCodec(const QString &codecName)
 {
-    auto codec = QTextCodec::codecForName(codecName.toUtf8());
-    if (nullptr != codec) {
-        d_codec = codec;
+    QStringDecoder probe(codecName.toUtf8().constData());
+    if (probe.isValid()) {
+        d_codecName = codecName;
         return true;
     }
     return false;
@@ -62,8 +63,11 @@ bool ImportOPJ::setCodec(const QString &codecName)
 
 QString ImportOPJ::decodeMbcs(char const *const input) const
 {
-    if (nullptr != d_codec)
-        return d_codec->toUnicode(input);
+    if (!d_codecName.isEmpty()) {
+        QStringDecoder decoder(d_codecName.toUtf8().constData());
+        if (decoder.isValid())
+            return decoder.decode(QByteArrayView(input));
+    }
     return QString(input);
 }
 
@@ -77,12 +81,12 @@ QString strreverse(const QString &str) // QString reversing
 QString posixTimeToString(time_t pt)
 {
     QDateTime qdt;
-    qdt.setTime_t(pt);
+    qdt.setSecsSinceEpoch(pt);
     return qdt.toString("dd.MM.yyyy hh.mm.ss");
 }
 
 ImportOPJ::ImportOPJ(ApplicationWindow *app, const QString &filename, const QString &codec)
-    : mw(app), d_codec(nullptr)
+    : mw(app)
 {
     setCodec(codec);
     xoffset = 0;
@@ -135,9 +139,10 @@ bool ImportOPJ::createProjectTree(const OriginFile &opj)
         } else {
             QString name = decodeMbcs(sib->name.c_str());
             if (sib->type == Origin::ProjectNode::Note) {
-                QRegExp rx("^@\\((\\S+)\\)$");
-                if (rx.indexIn(name) == 0)
-                    name = rx.cap(1);
+                QRegularExpression rx("^@\\((\\S+)\\)$");
+                QRegularExpressionMatch rxm;
+                if (reIndexIn(rx, name, rxm) == 0)
+                    name = rxm.captured(1);
             }
             const char *nodetype;
             switch (sib->type) {
@@ -236,7 +241,7 @@ bool ImportOPJ::importSpreadsheet(const OriginFile &opj, const Origin::SpreadShe
         Column *scidavis_column = table->column(j);
 
         QString name(decodeMbcs(column.name.c_str()));
-        scidavis_column->setName(name.replace(QRegExp(".*_"), ""));
+        scidavis_column->setName(name.replace(QRegularExpression(".*_"), ""));
         if (column.command.size() > 0)
             scidavis_column->setFormula(Interval<int>(0, maxrows),
                                         QString(decodeMbcs(column.command.c_str())));
@@ -610,8 +615,9 @@ bool ImportOPJ::importNotes(const OriginFile &opj)
     for (unsigned int n = 0; n < opj.noteCount(); ++n) {
         Origin::Note _note = opj.note(n);
         QString name = decodeMbcs(_note.name.c_str());
-        QRegExp rx("^@(\\S+)$");
-        if (rx.indexIn(name) == 0) {
+        QRegularExpression rx("^@(\\S+)$");
+        QRegularExpressionMatch rxm;
+        if (reIndexIn(rx, name, rxm) == 0) {
             name = name.mid(2, name.length() - 3);
         }
         Note *note = mw->newNote(name);
@@ -1002,7 +1008,7 @@ bool ImportOPJ::importGraphs(const OriginFile &opj)
                          Graph::getPenStyle(translateOrigin2ScidavisLineStyle(
                                  (Origin::GraphCurve::LineStyle)layer.yAxis.minorGrid.style))));
 
-            grid->setAxis(2, 0);
+            grid->setAxes(2, 0);
             grid->enableZeroLineX(0);
             grid->enableZeroLineY(0);
 
@@ -1132,48 +1138,50 @@ QString ImportOPJ::parseOriginTags(const QString &str)
 {
     QString line = str;
     // replace \l(...) and %(...) tags
-    QRegExp rxline("\\\\\\s*l\\s*\\(\\s*\\d+\\s*\\)");
-    QRegExp rxcol("\\%\\(\\d+\\)");
-    int pos = rxline.indexIn(line);
+    QRegularExpression rxline("\\\\\\s*l\\s*\\(\\s*\\d+\\s*\\)");
+    QRegularExpression rxcol("\\%\\(\\d+\\)");
+    QRegularExpressionMatch mline, m1, m2;
+    QRegularExpressionMatch mtags[7];
+    int pos = reIndexIn(rxline, line, mline);
     while (pos > -1) {
-        QString value = rxline.cap(0);
+        QString value = mline.captured(0);
         int len = value.length();
-        value.replace(QRegExp(" "), "");
+        value.replace(QRegularExpression(" "), "");
         value = "\\c{" + value.mid(3, value.length() - 4) + "}";
         line.replace(pos, len, value);
-        pos = rxline.indexIn(line);
+        pos = reIndexIn(rxline, line, mline);
     }
     // Lookbehind conditions are not supported - so need to reverse string
-    QRegExp rx("\\)[^\\)\\(]*\\((?!\\s*[buig\\+\\-]\\s*\\\\)");
-    QRegExp rxfont("\\)[^\\)\\(]*\\((?![^\\:]*\\:f\\s*\\\\)");
+    QRegularExpression rx("\\)[^\\)\\(]*\\((?!\\s*[buig\\+\\-]\\s*\\\\)");
+    QRegularExpression rxfont("\\)[^\\)\\(]*\\((?![^\\:]*\\:f\\s*\\\\)");
     QString linerev = strreverse(line);
     QString lBracket = strreverse("&lbracket;");
     QString rBracket = strreverse("&rbracket;");
     QString ltagBracket = strreverse("&ltagbracket;");
     QString rtagBracket = strreverse("&rtagbracket;");
-    int pos1 = rx.indexIn(linerev);
-    int pos2 = rxfont.indexIn(linerev);
+    int pos1 = reIndexIn(rx, linerev, m1);
+    int pos2 = reIndexIn(rxfont, linerev, m2);
 
     while (pos1 > -1 || pos2 > -1) {
         if (pos1 == pos2) {
-            QString value = rx.cap(0);
+            QString value = m1.captured(0);
             int len = value.length();
             value = rBracket + value.mid(1, len - 2) + lBracket;
             linerev.replace(pos1, len, value);
         } else if ((pos1 > pos2 && pos2 != -1) || pos1 == -1) {
-            QString value = rxfont.cap(0);
+            QString value = m2.captured(0);
             int len = value.length();
             value = rtagBracket + value.mid(1, len - 2) + ltagBracket;
             linerev.replace(pos2, len, value);
         } else if ((pos2 > pos1 && pos1 != -1) || pos2 == -1) {
-            QString value = rx.cap(0);
+            QString value = m1.captured(0);
             int len = value.length();
             value = rtagBracket + value.mid(1, len - 2) + ltagBracket;
             linerev.replace(pos1, len, value);
         }
 
-        pos1 = rx.indexIn(linerev);
-        pos2 = rxfont.indexIn(linerev);
+        pos1 = reIndexIn(rx, linerev, m1);
+        pos2 = reIndexIn(rxfont, linerev, m2);
     }
     linerev.replace(ltagBracket, "(");
     linerev.replace(rtagBracket, ")");
@@ -1189,16 +1197,16 @@ QString ImportOPJ::parseOriginTags(const QString &str)
         "<b>", "<i>", "<u>", "<font face=Symbol>", "<sup>", "<sub>", "<font face=%1>"
     };
     QString rtag[] = { "</b>", "</i>", "</u>", "</font>", "</sup>", "</sub>", "</font>" };
-    QRegExp rxtags[7];
+    QRegularExpression rxtags[7];
     for (int i = 0; i < 7; ++i)
         rxtags[i].setPattern(rxstr[i] + "[^\\(\\)]*\\)");
 
     bool flag = true;
     while (flag) {
         for (int i = 0; i < 7; ++i) {
-            postag[i] = rxtags[i].indexIn(line);
+            postag[i] = reIndexIn(rxtags[i], line, mtags[i]);
             while (postag[i] > -1) {
-                QString value = rxtags[i].cap(0);
+                QString value = mtags[i].captured(0);
                 int len = value.length();
                 int pos2 = value.indexOf("(");
                 if (i < 6)
@@ -1209,12 +1217,12 @@ QString ImportOPJ::parseOriginTags(const QString &str)
                             + value.mid(pos2 + 1, len - pos2 - 2) + rtag[i];
                 }
                 line.replace(postag[i], len, value);
-                postag[i] = rxtags[i].indexIn(line);
+                postag[i] = reIndexIn(rxtags[i], line, mtags[i]);
             }
         }
         flag = false;
         for (int i = 0; i < 7; ++i) {
-            if (rxtags[i].indexIn(line) > -1) {
+            if (reIndexIn(rxtags[i], line, mtags[i]) > -1) {
                 flag = true;
                 break;
             }
@@ -1223,16 +1231,16 @@ QString ImportOPJ::parseOriginTags(const QString &str)
 
     // replace unclosed tags
     for (int i = 0; i < 6; ++i)
-        line.replace(QRegExp(rxstr[i]), ltag[i]);
+        line.replace(QRegularExpression(rxstr[i]), ltag[i]);
     rxfont.setPattern(rxstr[6]);
-    pos = rxfont.indexIn(line);
+    pos = reIndexIn(rxfont, line, m2);
     while (pos > -1) {
-        QString value = rxfont.cap(0);
+        QString value = m2.captured(0);
         int len = value.length();
         int posfont = value.indexOf("f:");
         value = ltag[6].arg(value.mid(posfont + 2, len - posfont - 3));
         line.replace(pos, len, value);
-        pos = rxfont.indexIn(line);
+        pos = reIndexIn(rxfont, line, m2);
     }
 
     line.replace("&lbracket;", "(");

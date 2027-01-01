@@ -33,6 +33,7 @@
 #include <qwt_raster_data.h>
 #include <qwt_plot.h>
 #include <qwt_plot_spectrogram.h>
+#include "QwtCompat.h"
 #include <qwt_color_map.h>
 #include <cmath>
 #include <limits>
@@ -62,9 +63,16 @@ public:
 
     void setGrayScale();
     void setDefaultColorMap();
-    static QwtLinearColorMap defaultColorMap();
+    static LinearColorMap defaultColorMap();
 
-    void setCustomColorMap(const QwtLinearColorMap &map);
+    void setCustomColorMap(const LinearColorMap &map);
+    //! Used by copy(): installs \a ptr (owned by the spectrogram) and remembers \a map.
+    void setCustomColorMapPointer(QwtLinearColorMap *ptr, const LinearColorMap &map)
+    {
+        QwtPlotSpectrogram::setColorMap(ptr);
+        color_map = map;
+    }
+    const LinearColorMap &linearColorMap() const { return color_map; }
     void updateData(Matrix *m);
 
     //! Used when saving a project file
@@ -82,14 +90,17 @@ protected:
     //! Flags
     ColorMapPolicy color_map_policy;
 
-    QwtLinearColorMap color_map;
+    LinearColorMap color_map;
 };
 
 class MatrixData : public QwtRasterData
 {
 public:
-    MatrixData(Matrix *m) : QwtRasterData(m->boundingRect()), d_matrix(m)
+    MatrixData(Matrix *m) : d_matrix(m)
     {
+        const QRectF br = m->boundingRect();
+        d_xi = QwtInterval(br.left(), br.right());
+        d_yi = QwtInterval(br.top(), br.bottom());
         n_rows = d_matrix->numRows();
         n_cols = d_matrix->numCols();
 
@@ -108,11 +119,14 @@ public:
                     double av = 0;
                     unsigned cnt = 0;
                     for (int ii = -1; ii <= 1; ii += 2)
-                        for (int jj = -1; jj <= 1; jj += 2)
-                            if (std::isfinite(d_matrix->cell(i + ii, j + jj))) {
-                                av += d_matrix->cell(i + ii, j + jj);
+                        for (int jj = -1; jj <= 1; jj += 2) {
+                            const int ni = i + ii, nj = j + jj;
+                            if (ni >= 0 && ni < n_rows && nj >= 0 && nj < n_cols
+                                && std::isfinite(d_matrix->cell(ni, nj))) {
+                                av += d_matrix->cell(ni, nj);
                                 cnt++;
                             }
+                        }
                     if (cnt > 0)
                         av /= cnt;
                     d_m[i][j] = av;
@@ -122,6 +136,7 @@ public:
             }
 
         // m->range(&min_z, &max_z);
+        d_zi = QwtInterval(min_z, max_z);
 
         x_start = d_matrix->xStart();
         dx = (d_matrix->xEnd() - x_start) / (double)n_cols;
@@ -138,15 +153,23 @@ public:
         delete[] d_m;
     };
 
-    virtual QwtRasterData *copy() const { return new MatrixData(d_matrix); }
+    QwtInterval interval(Qt::Axis axis) const override
+    {
+        return axis == Qt::XAxis ? d_xi : axis == Qt::YAxis ? d_yi : d_zi;
+    }
+    QwtInterval range() const { return d_zi; }
 
-    virtual QwtDoubleInterval range() const { return QwtDoubleInterval(min_z, max_z); }
+    QRectF pixelHint(const QRectF &) const override
+    {
+        // the pixels of the picture begin where the cells begin
+        return QRectF(d_xi.minValue(), d_yi.minValue(), qAbs(dx), qAbs(dy));
+    }
 
-    virtual QSize rasterHint(const QwtDoubleRect &) const { return QSize(n_cols, n_rows); }
-
-    virtual double value(double x, double y) const;
+    double value(double x, double y) const override;
 
 private:
+    QwtInterval d_xi, d_yi, d_zi;
+
     //! Pointer to the source data matrix
     Matrix *d_matrix;
 

@@ -30,6 +30,7 @@
 #define SYMBOLBOX_H
 
 #include <QComboBox>
+#include "QwtCompat.h"
 #include <qwt_symbol.h>
 
 //! Plot symbol combo box

@@ -1,0 +1,19 @@
+{
+  "id": "peaks",
+  "name": "Peak fitting",
+  "version": "1.0.0",
+  "scidavis": "3.5",
+  "author": "SciDAVis project",
+  "license": "GPL-2.0-or-later",
+  "module": "peaks_plugin",
+  "description": "Finds peaks and fits them together with the baseline: Gauss, Lorentz, pseudo-Voigt",
+  "actions": [
+    {
+      "id": "open",
+      "menu": "analysis",
+      "call": "show",
+      "text": "Peak fitting...",
+      "tooltip": "Finds peaks and fits them together with the baseline: Gauss, Lorentz, pseudo-Voigt"
+    }
+  ]
+}

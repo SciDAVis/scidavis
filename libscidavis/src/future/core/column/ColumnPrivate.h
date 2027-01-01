@@ -324,7 +324,10 @@ private:
     //! The output filter (for data type -> string conversion)
     AbstractSimpleFilter *d_output_filter;
     //! The filter for numeric <-> datetime conversion
-    QScopedPointer<NumericDateTimeBaseFilter> d_numeric_datetime_filter;
+    //! never null: the table view asks for it for months and days too
+    QScopedPointer<NumericDateTimeBaseFilter> d_numeric_datetime_filter {
+        new NumericDateTimeBaseFilter()
+    };
 
     IntervalAttribute<bool> d_validity;
     IntervalAttribute<bool> d_masking;

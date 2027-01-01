@@ -30,6 +30,7 @@
 #define STRING2DOUBLE_FILTER_H
 
 #include "../AbstractSimpleFilter.h"
+#include <QElapsedTimer>
 #include <QLocale>
 #include "lib/XmlStreamReader.h"
 #include <QXmlStreamWriter>
@@ -76,8 +77,13 @@ public:
         IntervalAttribute<bool> validity;
         if (d_inputs.value(0)) {
             int rows = d_inputs.value(0)->rowCount();
+            QLocale locale = getLocale();
+            bool allowForeignSeparator = isAnyDecimalSeparatorAllowed();
+            double val = 0.0;
             for (int i = 0; i < rows; i++)
-                validity.setValue(i, isInvalid(i));
+                validity.setValue(
+                        i, !convertToDouble(d_inputs.value(0)->textAt(i), val, locale,
+                                            allowForeignSeparator));
         }
         return validity.intervals();
     }
@@ -107,8 +113,14 @@ private:
 
     bool isAnyDecimalSeparatorAllowed() const
     {
-        auto &settings = ApplicationWindow::getSettings();
-        return settings.value("/General/UseForeignSeparator").toBool();
+        static QElapsedTimer timer;
+        static bool cached = false;
+        if (!timer.isValid() || timer.elapsed() > 250) {
+            auto &settings = ApplicationWindow::getSettings();
+            cached = settings.value("/General/UseForeignSeparator").toBool();
+            timer.start();
+        }
+        return cached;
     }
 
     // convenience overload
@@ -124,7 +136,7 @@ private:
         auto tstr = QString(str);
         if (accept_any_decimal_separator) {
             QChar decimalSeparator =
-                    locale.decimalPoint(); // get the decimal separator for this locale
+                    locale.decimalPoint().at(0); // get the decimal separator for this locale
             QChar foreignSeparator = decimalSeparator; // safeguard initialization just in case
                                                        // there are other decimal separators.
             if ('.' == decimalSeparator)

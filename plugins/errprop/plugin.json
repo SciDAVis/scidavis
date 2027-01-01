@@ -1,0 +1,19 @@
+{
+  "id": "errprop",
+  "name": "Error propagation",
+  "version": "1.0.0",
+  "scidavis": "3.5",
+  "author": "SciDAVis project",
+  "license": "GPL-2.0-or-later",
+  "module": "errprop_plugin",
+  "description": "Calculates a column by a formula together with its error (derivatives or Monte Carlo) and checks the units",
+  "actions": [
+    {
+      "id": "open",
+      "menu": "analysis",
+      "call": "show",
+      "text": "Error propagation...",
+      "tooltip": "Calculates a column by a formula together with its error (derivatives or Monte Carlo) and checks the units"
+    }
+  ]
+}

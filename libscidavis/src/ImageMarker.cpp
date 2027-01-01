@@ -35,17 +35,22 @@ ImageMarker::ImageMarker(const QString &fn) : d_pos(QPoint(0, 0)), d_x_right(0),
 {
     QList<QByteArray> lst = QImageReader::supportedImageFormats();
     for (int i = 0; i < (int)lst.count(); i++) {
-        if (fn.contains("." + lst[i])) {
+        if (fn.endsWith("." + QString::fromLatin1(lst[i]), Qt::CaseInsensitive)) {
             d_pic.load(fn, lst[i], Qt::AutoColor);
             d_size = d_pic.size();
             d_file_name = fn;
             break;
         }
     }
+    if (d_pic.isNull() && !fn.isEmpty()) {
+        d_pic.load(fn);
+        d_size = d_pic.size();
+        d_file_name = fn;
+    }
 }
 
 void ImageMarker::draw(QPainter *p, const QwtScaleMap &xMap, const QwtScaleMap &yMap,
-                       const QRect &) const
+                       const QRectF &) const
 {
     const int x0 = xMap.transform(xValue());
     const int y0 = yMap.transform(yValue());
@@ -117,9 +122,9 @@ void ImageMarker::updateBoundingRect()
     d_y_bottom = plot()->invTransform(yAxis(), d_pos.y() + d_size.height());
 }
 
-QwtDoubleRect ImageMarker::boundingRect() const
+QRectF ImageMarker::boundingRect() const
 {
-    return QwtDoubleRect(xValue(), yValue(), qAbs(d_x_right - xValue()),
+    return QRectF(xValue(), yValue(), qAbs(d_x_right - xValue()),
                          qAbs(d_y_bottom - yValue()));
 }
 

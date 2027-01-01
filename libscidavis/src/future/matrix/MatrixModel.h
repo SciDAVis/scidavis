@@ -32,6 +32,7 @@
 
 #include <QAbstractItemModel>
 #include <QVector>
+#include <QPointer>
 #include <QColor>
 
 namespace future {
@@ -85,7 +86,8 @@ private slots:
     //@}
 
 private:
-    future::Matrix *d_matrix;
+    //! Null when the matrix is gone and its (closed) window still exists
+    QPointer<future::Matrix> d_matrix;
 };
 
 #endif

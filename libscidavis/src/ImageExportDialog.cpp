@@ -52,9 +52,7 @@ ImageExportDialog::ImageExportDialog(QWidget *parent, bool vector_options, bool 
     list << "EPS";
     list << "PS";
     list << "PDF";
-#if QT_VERSION >= 0x040300
     list << "SVG";
-#endif
 
     QStringList filters;
     for (int i = 0; i < list.count(); i++)
@@ -68,15 +66,23 @@ ImageExportDialog::ImageExportDialog(QWidget *parent, bool vector_options, bool 
     d_vector_options->setEnabled(vector_options);
     setExtensionWidget(d_advanced_options);
 
-#if QT_VERSION >= 0x040300
     connect(this, SIGNAL(filterSelected(const QString &)), this,
             SLOT(updateAdvancedOptions(const QString &)));
-#else
-    QList<QComboBox *> combo_boxes = findChildren<QComboBox *>();
-    if (combo_boxes.size() >= 2)
-        connect(combo_boxes[1], SIGNAL(currentIndexChanged(const QString &)), this,
-                SLOT(updateAdvancedOptions(const QString &)));
-#endif
+    connect(this, &QDialog::finished, this, [this](int) {
+        if (auto *app = qobject_cast<ApplicationWindow *>(this->parent())) {
+            app->d_extended_export_dialog = this->isExtended();
+            app->d_image_export_filter = this->selectedNameFilter();
+            app->d_export_quality = d_quality->value();
+            app->d_export_resolution = d_resolution->value();
+            app->d_export_color = d_color->isChecked();
+            app->d_export_vector_size = (int)pageSize().id();
+            app->d_keep_plot_aspect = d_keep_aspect->isChecked();
+            app->d_export_orientation = d_box_page_orientation->currentIndex();
+            app->d_export_figure = d_figure->isChecked();
+            app->d_export_figure_w = d_fig_w->value();
+            app->d_export_figure_h = figureHeightMm();
+        }
+    });
     updateAdvancedOptions(selectedNameFilter());
 }
 
@@ -150,7 +156,7 @@ void ImageExportDialog::initAdvancedOptions()
     d_box_page_orientation->addItem(tr("Landscape", "page orientation"),
                                     QVariant(QPageLayout::Landscape));
     d_box_page_orientation->setCurrentIndex(app->d_export_orientation);
-    d_box_page_orientation->setEnabled(app->d_export_vector_size != QPrinter::Custom);
+    d_box_page_orientation->setEnabled(app->d_export_vector_size != QPageSize::Custom);
     vector_layout->addWidget(d_box_page_orientation, 5, 1, 1, 2);
 
     connect(d_standard_page, SIGNAL(toggled(bool)), d_box_page_size, SLOT(setEnabled(bool)));
@@ -160,6 +166,46 @@ void ImageExportDialog::initAdvancedOptions()
     d_keep_aspect->setText(tr("&Keep aspect ratio"));
     d_keep_aspect->setChecked(app->d_keep_plot_aspect);
     vector_layout->addWidget(d_keep_aspect, 6, 0, 1, 2);
+
+    // journal figure size: exact width in mm, text and lines keep their real size
+    d_figure = new QCheckBox(tr("Journal &figure size (PDF / SVG)"));
+    d_figure->setChecked(app->d_export_figure);
+    vector_layout->addWidget(d_figure, 7, 0, 1, 3);
+    d_fig_preset = new QComboBox();
+    d_fig_preset->addItem(tr("1 column - 85 mm"), 85.0);
+    d_fig_preset->addItem(tr("1.5 columns - 120 mm"), 120.0);
+    d_fig_preset->addItem(tr("2 columns - 175 mm"), 175.0);
+    d_fig_preset->addItem(tr("Custom"), -1.0);
+    vector_layout->addWidget(d_fig_preset, 8, 0, 1, 3);
+    vector_layout->addWidget(new QLabel(tr("Width (mm)")), 9, 0);
+    d_fig_w = new QDoubleSpinBox();
+    d_fig_w->setRange(20, 1000);
+    d_fig_w->setValue(app->d_export_figure_w);
+    vector_layout->addWidget(d_fig_w, 9, 1);
+    d_fig_auto = new QCheckBox(tr("Height from the window aspect"));
+    d_fig_auto->setChecked(app->d_export_figure_h <= 0);
+    vector_layout->addWidget(d_fig_auto, 10, 0, 1, 3);
+    vector_layout->addWidget(new QLabel(tr("Height (mm)")), 11, 0);
+    d_fig_h = new QDoubleSpinBox();
+    d_fig_h->setRange(20, 1000);
+    d_fig_h->setValue(app->d_export_figure_h > 0 ? app->d_export_figure_h : 60.0);
+    d_fig_h->setEnabled(!d_fig_auto->isChecked());
+    vector_layout->addWidget(d_fig_h, 11, 1);
+    auto syncFigure = [this] {
+        const bool on = d_figure->isChecked();
+        d_fig_preset->setEnabled(on);
+        d_fig_w->setEnabled(on);
+        d_fig_auto->setEnabled(on);
+        d_fig_h->setEnabled(on && !d_fig_auto->isChecked());
+    };
+    connect(d_figure, &QCheckBox::toggled, this, syncFigure);
+    connect(d_fig_auto, &QCheckBox::toggled, this, syncFigure);
+    connect(d_fig_preset, QOverload<int>::of(&QComboBox::activated), this, [this](int i) {
+        const double w = d_fig_preset->itemData(i).toDouble();
+        if (w > 0)
+            d_fig_w->setValue(w);
+    });
+    syncFigure();
 
     d_raster_options = new QGroupBox();
     QGridLayout *raster_layout = new QGridLayout(d_raster_options);
@@ -174,13 +220,9 @@ void ImageExportDialog::initAdvancedOptions()
 
 void ImageExportDialog::updateAdvancedOptions(const QString &filter)
 {
-    if (filter.contains("*.svg")) {
-        d_extension_toggle->setChecked(false);
-        d_extension_toggle->setEnabled(false);
-        return;
-    }
     d_extension_toggle->setEnabled(true);
-    if (filter.contains("*.eps") || filter.contains("*.ps") || filter.contains("*.pdf"))
+    if (filter.contains("*.eps") || filter.contains("*.ps") || filter.contains("*.pdf")
+        || filter.contains("*.svg"))
         d_advanced_options->setCurrentIndex(0);
     else {
         d_advanced_options->setCurrentIndex(1);
@@ -200,6 +242,9 @@ void ImageExportDialog::closeEvent(QCloseEvent *e)
         app->d_export_vector_size = (int)pageSize().id();
         app->d_keep_plot_aspect = d_keep_aspect->isChecked();
         app->d_export_orientation = d_box_page_orientation->currentIndex();
+        app->d_export_figure = d_figure->isChecked();
+        app->d_export_figure_w = d_fig_w->value();
+        app->d_export_figure_h = figureHeightMm();
     }
 
     e->accept();
@@ -255,7 +300,7 @@ void ImageExportDialog::setPageSize(QPageSize size)
     }
 }
 
-void ImageExportDialog::setOrientation(QPrinter::Orientation orientation)
+void ImageExportDialog::setOrientation(QPageLayout::Orientation orientation)
 {
     int index = d_box_page_orientation->findData(QVariant(orientation));
     if (index != -1)

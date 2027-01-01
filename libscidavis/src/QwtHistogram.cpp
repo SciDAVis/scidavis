@@ -26,18 +26,21 @@
  *   Boston, MA  02110-1301  USA                                           *
  *                                                                         *
  ***************************************************************************/
+#include "Graph.h"
 #include "QwtHistogram.h"
 #include "core/column/Column.h"
 #include <QPainter>
 #include <QLocale>
 
 #include <gsl/gsl_vector.h>
+#include <cmath>
 #include <gsl/gsl_histogram.h>
 
 QwtHistogram::QwtHistogram(Table *t, const QString &name, int startRow, int endRow)
     : QwtBarCurve(QwtBarCurve::Vertical, t, "dummy", name, startRow, endRow)
 {
     d_autoBin = true;
+    setType(Graph::Histogram); // not that of the bars: Graph::copy() goes by it
 }
 
 void QwtHistogram::copy(const QwtHistogram *h)
@@ -50,9 +53,10 @@ void QwtHistogram::copy(const QwtHistogram *h)
     d_end = h->d_end;
 }
 
-void QwtHistogram::draw(QPainter *painter, const QwtScaleMap &xMap, const QwtScaleMap &yMap,
-                        int from, int to) const
+void QwtHistogram::drawSeries(QPainter *painter, const QwtScaleMap &xMap, const QwtScaleMap &yMap, const QRectF &canvasRect, int from, int to) const
 {
+    if (to < 0)
+        to = int(dataSize()) - 1;
     if (!painter || dataSize() <= 0)
         return;
 
@@ -64,7 +68,8 @@ void QwtHistogram::draw(QPainter *painter, const QwtScaleMap &xMap, const QwtSca
     painter->setBrush(QwtPlotCurve::brush());
 
     const int ref = yMap.transform(baseline());
-    const int dx = abs(xMap.transform(x(from + 1)) - xMap.transform(x(from)));
+    const int dx = (to > from) ? abs(xMap.transform(x(from + 1)) - xMap.transform(x(from)))
+                               : qMax(10, int(canvasRect.width() / 5.0));
     const int bar_width = int(dx * (1 - gap() * 0.01));
     const int half_width = int(0.5 * (dx - bar_width));
     const int xOffset = int(0.01 * offset() * bar_width);
@@ -78,11 +83,14 @@ void QwtHistogram::draw(QPainter *painter, const QwtScaleMap &xMap, const QwtSca
     painter->restore();
 }
 
-QwtDoubleRect QwtHistogram::boundingRect() const
+QRectF QwtHistogram::boundingRect() const
 {
-    QwtDoubleRect rect = QwtPlotCurve::boundingRect();
-    rect.setLeft(rect.left() - x(1));
-    rect.setRight(rect.right() + x(dataSize() - 1));
+    QRectF rect = QwtPlotCurve::boundingRect();
+    if (dataSize() >= 2) {
+        const double bw = fabs(x(1) - x(0));
+        rect.setLeft(rect.left() - bw);
+        rect.setRight(rect.right() + bw);
+    }
     rect.setTop(0);
     rect.setBottom(1.2 * rect.bottom());
     return rect;
@@ -96,6 +104,12 @@ void QwtHistogram::setBinning(bool autoBin, double size, double begin, double en
     d_end = end;
 }
 
+// The end of the last bin belongs to it: a whole number that is the maximum was in no bin at all
+static double inLastBin(double value, double end)
+{
+    return value == end ? std::nextafter(end, value - 1) : value;
+}
+
 bool QwtHistogram::loadData()
 {
     int r = abs(d_end_row - d_start_row) + 1;
@@ -103,6 +117,8 @@ bool QwtHistogram::loadData()
 
     int ycol = d_table->colIndex(title().text());
     Column *y_col_ptr = d_table->column(ycol);
+    if (!y_col_ptr)
+        return false;
     auto yColType = d_table->columnType(ycol);
     int size = 0;
     for (int row = d_start_row; row <= d_end_row && row < y_col_ptr->rowCount(); row++) {
@@ -148,9 +164,11 @@ bool QwtHistogram::loadData()
 
         d_begin = floor(min);
         d_end = ceil(max);
+        if (d_end <= d_begin)
+            d_end = d_begin + 1.0;
         d_bin_size = (d_end - d_begin) / (double)n;
 
-        gsl_histogram_set_ranges_uniform(h, floor(min), ceil(max));
+        gsl_histogram_set_ranges_uniform(h, d_begin, d_end);
     } else {
         n = int((d_end - d_begin) / d_bin_size + 1);
         h = gsl_histogram_alloc(n);
@@ -166,7 +184,7 @@ bool QwtHistogram::loadData()
     }
 
     for (int i = 0; i < size; i++)
-        gsl_histogram_increment(h, Y[i]);
+        gsl_histogram_increment(h, inLastBin(Y[i], d_autoBin ? d_end : NAN));
 
     std::vector<double> X(n); // stores ranges (x) and bins (y)
     Y.resize(n);
@@ -221,7 +239,7 @@ void QwtHistogram::initData(const QVector<double> &Y, int size)
     gsl_histogram_set_ranges_uniform(h, floor(min), ceil(max));
 
     for (int i = 0; i < size; i++)
-        gsl_histogram_increment(h, Y[i]);
+        gsl_histogram_increment(h, inLastBin(Y[i], d_end));
 
     for (int i = 0; i < n; i++) {
         y[i] = gsl_histogram_get(h, i);

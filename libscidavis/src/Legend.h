@@ -32,8 +32,9 @@
 #include <qfont.h>
 #include <qpen.h>
 
+#include "QwtCompat.h"
 #include <qwt_plot.h>
-#include <qwt_array.h>
+#include <QVector>
 #include <qwt_text.h>
 
 #include "Graph.h"
@@ -67,7 +68,7 @@ public:
     //! Bounding rectangle in paint coordinates.
     QRect rect() const;
     //! Bounding rectangle in plot coordinates.
-    virtual QwtDoubleRect boundingRect() const;
+    virtual QRectF boundingRect() const;
 
     void setOrigin(const QPoint &p);
 
@@ -93,16 +94,16 @@ public:
     void setAngle(int ang) { d_angle = ang; };
 
 private:
-    void draw(QPainter *p, const QwtScaleMap &xMap, const QwtScaleMap &yMap, const QRect &r) const;
+    void draw(QPainter *p, const QwtScaleMap &xMap, const QwtScaleMap &yMap, const QRectF &r) const override;
 
     void drawFrame(QPainter *p, int type, const QRect &rect) const;
-    void drawSymbols(QPainter *p, const QRect &rect, QwtArray<long> height,
+    void drawSymbols(QPainter *p, const QRect &rect, QVector<long> height,
                      int symbolLineLength) const;
-    void drawLegends(QPainter *p, const QRect &rect, QwtArray<long> height,
+    void drawLegends(QPainter *p, const QRect &rect, QVector<long> height,
                      int symbolLineLength) const;
     void drawVector(QPainter *p, int x, int y, int l, int curveIndex) const;
 
-    QwtArray<long> itemsHeight(int y, int symbolLineLength, int &width, int &height) const;
+    QVector<long> itemsHeight(int y, int symbolLineLength, int &width, int &height) const;
     int symbolsMaxLineLength() const;
     QString parse(const QString &str) const;
 

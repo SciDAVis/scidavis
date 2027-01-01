@@ -28,7 +28,10 @@
  *   Boston, MA  02110-1301  USA                                           *
  *                                                                         *
  ***************************************************************************/
+#include "ApplicationWindow.h"
+#include "ComboSearch.h"
 #include "Table.h"
+#include "Journal.h"
 #include "core/column/Column.h"
 #include "lib/Interval.h"
 #include "table/TableModel.h"
@@ -41,14 +44,14 @@
 #include <QMessageBox>
 #include <QDateTime>
 #include <QTextStream>
-#include <QTextCodec>
+#include <QStringConverter>
 #include <QClipboard>
 #include <QApplication>
 #include <QPainter>
 #include <QEvent>
 #include <QCloseEvent>
 #include <QLayout>
-#include <QPrintDialog>
+#include "PrinterChoice.h"
 #include <QLocale>
 #include <QShortcut>
 #include <QProgressDialog>
@@ -77,6 +80,7 @@ Table::Table(ScriptingEnv *env, const QString &fname, const QString &sep, int ig
     QFile file(fname);
     if (file.open(QIODevice::ReadOnly)) {
         d_future_table = static_cast<future::Table *>(filter.importAspect(file));
+        d_refused_numbers = filter.refusedNumbers();
         if (!d_future_table)
             d_future_table = new future::Table(0, 0, label);
         else
@@ -98,7 +102,7 @@ void Table::init()
 {
     if (d_future_table) {
         TableView::setTable(d_future_table);
-        birthdate = QLocale().toString(d_future_table->creationTime());
+        birthdate = ApplicationWindow::localizedDateTime(d_future_table->creationTime());
     } else // the rest is meaningless
         return;
 
@@ -116,7 +120,10 @@ void Table::init()
         ui.add_reference_combobox->addItem("col(\"" + column(i)->name() + "\")");
 
     ui.add_function_combobox->addItems(scriptEnv->mathFunctions());
+    makeSearchableCombo(ui.add_function_combobox);
+    makeSearchableCombo(ui.add_reference_combobox);
     updateFunctionDoc();
+    updateFormulaLabel();
 
     connect(ui.add_function_combobox, SIGNAL(currentIndexChanged(int)), this,
             SLOT(updateFunctionDoc()));
@@ -238,8 +245,7 @@ void Table::print(const QString &fileName)
         printer.setOutputFormat(QPrinter::PdfFormat);
         printer.setOutputFileName(fileName);
     } else {
-        QPrintDialog printDialog(&printer);
-        if (printDialog.exec() != QDialog::Accepted)
+        if (!choosePrinter(printer, this))
             return;
     }
 
@@ -429,8 +435,10 @@ bool Table::recalculate(int col, bool only_selected_rows)
 {
     QApplication::setOverrideCursor(Qt::WaitCursor);
     Column *col_ptr = column(col);
-    if (!col_ptr)
+    if (!col_ptr) {
+        QApplication::restoreOverrideCursor();
         return false;
+    }
 
     QList<Interval<int>> formula_intervals = col_ptr->formulaIntervals();
     if (only_selected_rows) {
@@ -464,6 +472,7 @@ bool Table::recalculate(int col, bool only_selected_rows)
         switch (col_ptr->columnMode()) {
         case SciDAVis::ColumnMode::Numeric: {
             QVector<qreal> results(end_row - start_row + 1);
+            QList<int> empty; // the value of an empty cell is not 0
             for (int i = start_row; i <= end_row; i++) {
                 colscript->setInt(i + 1, "i");
                 ret = colscript->eval();
@@ -472,12 +481,20 @@ bool Table::recalculate(int col, bool only_selected_rows)
                     QApplication::restoreOverrideCursor();
                     return false;
                 }
-                if (ret.canConvert(QVariant::Double))
-                    results[i - start_row] = ret.toDouble();
-                else
-                    results[i - start_row] = NAN;
+                bool number = false;
+                const double value = ret.toDouble(&number);
+                results[i - start_row] = number ? value : NAN;
+                if (!number)
+                    empty << i;
             }
             col_ptr->replaceValues(start_row, results);
+            for (int k = 0; k < empty.size();) { // in pieces of neighbours: each is a step of the undo stack
+                int last = k;
+                while (last + 1 < empty.size() && empty[last + 1] == empty[last] + 1)
+                    last++;
+                col_ptr->setInvalid(Interval<int>(empty[k], empty[last]));
+                k = last + 1;
+            }
             break;
         }
         default: {
@@ -490,9 +507,9 @@ bool Table::recalculate(int col, bool only_selected_rows)
                     QApplication::restoreOverrideCursor();
                     return false;
                 }
-                if (ret.type() == QVariant::Double)
+                if (ret.typeId() == QMetaType::Double)
                     results << QLocale().toString(ret.toDouble(), 'g', 14);
-                else if (ret.canConvert(QVariant::String))
+                else if (ret.canConvert<QString>())
                     results << ret.toString();
                 else
                     results << QString();
@@ -549,7 +566,7 @@ QString Table::saveToString(const QString &geometry)
 void Table::saveToDevice(QIODevice *device, const QString &geometry)
 {
     QTextStream stream(device);
-    stream.setCodec(QTextCodec::codecForName("UTF-8"));
+    stream.setEncoding(QStringConverter::Utf8);
 
     // write start tag
     stream << "<table>\n";
@@ -573,7 +590,7 @@ void Table::saveToDevice(QIODevice *device, const QString &geometry)
     if (tmp_file.isOpen()) {
         tmp_file.seek(0);
         QTextStream count(&tmp_file);
-        count.setCodec(QTextCodec::codecForName("UTF-8"));
+        count.setEncoding(QStringConverter::Utf8);
         while (!count.atEnd())
             xml_chars += count.read(1024).length();
     } else
@@ -1038,9 +1055,14 @@ bool Table::exportASCII(const QString &fname, const QString &separator, bool wit
         bottomRow = lastSelectedRow();
     }
 
+    if (cols == 0 || (exportSelection && (selectedCols == 0 || topRow < 0))) {
+        file.close();
+        return true;
+    }
+
     if (withLabels) {
         QStringList header = colNames();
-        QStringList ls = header.filter(QRegExp("\\D"));
+        QStringList ls = header.filter(QRegularExpression("\\D"));
         if (exportSelection) {
             for (i = 1; i < selectedCols; i++) {
                 if (ls.count() > 0)
@@ -1084,7 +1106,12 @@ bool Table::exportASCII(const QString &fname, const QString &separator, bool wit
                 first = false;
             else
                 out << separator;
-            out << col->asStringColumn()->textAt(i);
+            // numbers go out with every digit they have (the cell shows only the digits set for the
+            // column, 6 by default, which would cut the data on a round trip)
+            if (col->columnMode() == SciDAVis::ColumnMode::Numeric && !col->isInvalid(i))
+                out << QString::number(col->valueAt(i), 'g', QLocale::FloatingPointShortest);
+            else
+                out << col->asStringColumn()->textAt(i);
         }
         out << "\n";
     }
@@ -1095,8 +1122,23 @@ bool Table::exportASCII(const QString &fname, const QString &separator, bool wit
 
 void Table::customEvent(QEvent *e)
 {
-    if (e->type() == SCRIPTING_CHANGE_EVENT)
+    if (e->type() == SCRIPTING_CHANGE_EVENT) {
         scriptingChangeEvent((ScriptingChangeEvent *)e);
+        updateFormulaLabel();
+    }
+}
+
+void Table::changeEvent(QEvent *e)
+{
+    TableView::changeEvent(e); // retranslates the labels
+    if (e->type() == QEvent::LanguageChange)
+        updateFormulaLabel();
+}
+
+//! Show which scripting language the formula of a column is written in.
+void Table::updateFormulaLabel()
+{
+    ui.formula_label->setText(tr("Formula (%1):").arg(scriptEnv->objectName()));
 }
 
 void Table::closeEvent(QCloseEvent *e)
@@ -1173,11 +1215,7 @@ void Table::restore(const QStringList &list_in)
     temp_list.removeFirst();
     importV0x0001XXHeader(temp_list);
 
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
     setColWidths((*iterator).right((*iterator).length() - 9).split("\t", Qt::SkipEmptyParts));
-#else
-    setColWidths((*iterator).right((*iterator).length() - 9).split("\t", QString::SkipEmptyParts));
-#endif
     iterator++;
 
     temp_list = (*iterator++).split("\t");
@@ -1328,12 +1366,19 @@ void Table::applyFormula()
     d_future_table->beginMacro(tr("%1: apply formula to column").arg(name()));
 
     QString formula = ui.formula_box->toPlainText();
-    for (int col = firstSelectedColumn(); col <= lastSelectedColumn(); col++) {
+    const int firstCol = firstSelectedColumn();
+    const int lastCol = lastSelectedColumn();
+    for (int col = firstCol; firstCol >= 0 && col <= lastCol; col++) {
         Column *col_ptr = column(col);
+        if (!col_ptr)
+            continue;
         col_ptr->insertRows(col_ptr->rowCount(), rowCount() - col_ptr->rowCount());
         col_ptr->setFormula(Interval<int>(0, rowCount() - 1), formula);
         if (!recalculate(col, false))
             break;
+        Journal::record(QString("sp.set_formula(%1, %2, %3, %4)")
+                                .arg(Journal::quoted(name()), Journal::quoted(col_ptr->name()),
+                                     Journal::quoted(formula), Journal::quoted(scriptEnv->objectName())));
     }
 
     d_future_table->endMacro();
@@ -1378,6 +1423,9 @@ void Table::handleAspectDescriptionChange(const AbstractAspect *aspect)
         QString old_name = d_stored_column_labels.value(col);
         QString new_name = col->name();
         emit changedColHeader(name() + "_" + old_name, name() + "_" + new_name);
+        if (old_name != new_name)
+            Journal::record(QString("sp.rename_column(%1, %2, %3)")
+                                    .arg(Journal::quoted(name()), Journal::quoted(old_name), Journal::quoted(new_name)));
 
         for (int i = 0; i < d_future_table->columnCount(); i++) {
             QList<Interval<int>> formula_intervals = column(i)->formulaIntervals();
@@ -1414,7 +1462,8 @@ void Table::importASCII(const QString &fname, const QString &sep, int ignoredLin
         int overwritten_cols = qMin(temp->columnCount(), preexisting_cols);
         for (int i = 0; i < overwritten_cols; i++) {
             column(i)->asStringColumn()->copy(temp->column(i));
-            if (renameCols)
+            // names from the first row, or from a "# x y" header comment (anything but 1,2,3...)
+            if (renameCols || temp->column(i)->name() != QString::number(i + 1))
                 column(i)->setName(temp->column(i)->name());
         }
         for (int i = overwritten_cols; i < preexisting_cols; i++)

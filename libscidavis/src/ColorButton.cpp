@@ -26,6 +26,7 @@
  *   Boston, MA  02110-1301  USA                                           *
  *                                                                         *
  ***************************************************************************/
+#include "SvgIcon.h"
 #include "ColorButton.h"
 
 #include <QColorDialog>
@@ -103,8 +104,8 @@ void ColorButton::init()
             QColorDialog::setStandardColor(j + cols * i, colors[i + rows * j].rgb());
         }
     }
-    const int btn_size = 28;
-    selectButton = new QPushButton(QPixmap(":/palette.xpm"), QString(), this);
+    btn_size = 28;
+    selectButton = new QPushButton(themeIcon("palette", ":/palette.xpm"), QString(), this);
     selectButton->setMinimumWidth(btn_size);
     selectButton->setMinimumHeight(btn_size);
 
@@ -117,7 +118,7 @@ void ColorButton::init()
     setColor(QColor(Qt::white));
 
     QHBoxLayout *l = new QHBoxLayout(this);
-    l->setMargin(0);
+    l->setContentsMargins(0, 0, 0, 0);
     l->addWidget(display);
     l->addWidget(selectButton);
 
@@ -175,7 +176,7 @@ QSize ColorButton::sizeHint() const
 
 void ColorButton::pickColor()
 {
-    QColor c = QColorDialog::getColor(color(), this, "Select color",
+    QColor c = QColorDialog::getColor(color(), this, tr("Select color"),
                                       QColorDialog::DontUseNativeDialog
                                               | QColorDialog::ShowAlphaChannel);
     if (!c.isValid() || c == color())

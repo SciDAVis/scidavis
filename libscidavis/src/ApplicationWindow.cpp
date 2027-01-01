@@ -34,11 +34,33 @@
 #define FORUM_URI "http://sourceforge.net/forum/?group_id=199120"
 #define BUGREPORT_URI "http://sourceforge.net/tracker/?group_id=199120&atid=968214"
 #define DOWNLOAD_URI "http://sourceforge.net/projects/scidavis/files/SciDAVis/"
+#define UPDATE_REPO "SciDAVis/scidavis"
 
+#include "SvgIcon.h"
+#include "CodeEdit.h"
 #include "globals.h"
+#include "SavedFont.h"
 #include "ApplicationWindow.h"
+#include "CrashHandler.h"
+#include <QToolTip>
+#include <QTabBar>
+#include <QProxyStyle>
+#include <QStyleOptionTab>
+#include <QStyleOptionToolButton>
+#include <QTimer>
+#include <functional>
+#ifdef SCRIPTING_PYTHON
+#include "PythonScripting.h"
+#endif
+#include <QLineEdit>
+#include <QVBoxLayout>
+#include <QKeyEvent>
+#include <QCryptographicHash>
+#include <QSharedPointer>
 #include "CurvesDialog.h"
 #include "PlotDialog.h"
+#include "GnuplotExport.h"
+#include "PgfplotsExport.h"
 #include "AxesDialog.h"
 #include "LineDialog.h"
 #include "TextDialog.h"
@@ -70,6 +92,7 @@
 #include "AssociationsDialog.h"
 #include "RenameWindowDialog.h"
 #include "QwtErrorPlotCurve.h"
+#include "PlotCurve.h"
 #include "InterpolationDialog.h"
 #include "ImportASCIIDialog.h"
 #include "ImageExportDialog.h"
@@ -99,6 +122,7 @@
 #include "QwtHistogram.h"
 #include "OpenProjectDialog.h"
 #include "IconLoader.h"
+#include "MessageBoxLook.h"
 #include "core/Project.h"
 #include "core/column/Column.h"
 #include "lib/XmlStreamReader.h"
@@ -117,13 +141,30 @@
 #include <QFileDialog>
 #include <QInputDialog>
 #include <QProgressDialog>
-#include <QPrintDialog>
+#include <QProcess>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QJsonDocument>
+#include <QTextDocument>
+#include <QPlainTextEdit>
+#include "PrinterChoice.h"
 #include <QPixmapCache>
 #include <QMenuBar>
 #include <QClipboard>
 #include <QMdiArea>
 #include <QMdiSubWindow>
 #include <QTranslator>
+#include "ErrorBox.h"
+#include "PluginManager.h"
+#include "CommandPalette.h"
+#include "ImportPreviewDialog.h"
+#include "Journal.h"
+#include "PlotPropertyPanel.h"
+#include "WelcomePage.h"
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QTableView>
+#include <QLibraryInfo>
 #include <QSplitter>
 #include <QApplication>
 #include <QMessageBox>
@@ -144,6 +185,9 @@
 #include <QDesktopServices>
 #include <QStatusBar>
 #include <QToolButton>
+#include <QPainter>
+#include <QStyleHints>
+#include <QHash>
 #include <QSignalMapper>
 #include <QUndoStack>
 #include <QtDebug>
@@ -152,7 +196,7 @@
 #include <QUndoStack>
 #include <QTemporaryFile>
 #include <QDebug>
-#include <QTextCodec>
+#include <QStringConverter>
 #include <QScrollBar>
 #include <QMimeData>
 #include <QElapsedTimer>
@@ -171,8 +215,61 @@ using namespace std;
 
 using namespace Qwt3D;
 
-extern "C" {
-void file_compress(const char *file, const char *mode);
+//! gzopen() for any file name (on Windows the narrow one knows only the letters of the system code page)
+static gzFile openGz(const QString &fn, const char *mode)
+{
+#ifdef Q_OS_WIN
+    return gzopen_w(reinterpret_cast<const wchar_t *>(QDir::toNativeSeparators(fn).utf16()), mode);
+#else
+    return gzopen(QFile::encodeName(fn).constData(), mode);
+#endif
+}
+
+//! Puts the finished file fn.new in the place of fn; the old one becomes fn~. If that fails, fn is as before.
+static bool replaceWithNew(const QString &fn)
+{
+    const QString fresh = fn + ".new", backup = fn + "~";
+#ifdef Q_OS_WIN
+    // Windows has no atomic rename over a file: between the two renames only fn~ exists
+    const bool had = QFile::exists(fn);
+    if (had && ((QFile::exists(backup) && !QFile::remove(backup)) || !QFile::rename(fn, backup)))
+        return false;
+    if (QFile::rename(fresh, fn))
+        return true;
+    if (had)
+        QFile::rename(backup, fn);
+    return false;
+#else
+    // we want to atomically replace existing files, so we can't use QFile::rename()
+    return (!QFile::exists(fn) || rename(QFile::encodeName(fn), QFile::encodeName(backup)) == 0)
+            && rename(QFile::encodeName(fresh), QFile::encodeName(fn)) == 0;
+#endif
+}
+
+static bool compressFile(const QString &from, const QString &to)
+{
+    QFile in(from);
+    if (!in.open(QIODevice::ReadOnly))
+        return false;
+    gzFile out = openGz(to + ".new", "wb9");
+    if (!out)
+        return false;
+    bool ok = true;
+    while (ok && !in.atEnd()) {
+        const QByteArray part = in.read(1 << 20);
+        ok = !part.isEmpty() && gzwrite(out, part.constData(), unsigned(part.size())) == int(part.size());
+    }
+    ok = gzclose(out) == Z_OK && ok; // the last part is written here
+    if (ok && replaceWithNew(to))
+        return true;
+    QFile::remove(to + ".new");
+    return false;
+}
+
+//! A sub-window of a plugin: not a window of the project, but it has a line in the explorer.
+static bool isPluginWindow(QMdiSubWindow *w)
+{
+    return w && !w->inherits("MyWidget") && !w->property("explorerType").toString().isEmpty();
 }
 
 ApplicationWindow::ApplicationWindow()
@@ -206,9 +303,9 @@ ApplicationWindow::ApplicationWindow()
 #endif
       lastCopiedLayer(0),
       explorerSplitter(new QSplitter(Qt::Horizontal, &explorerWindow)),
-      actionNextWindow(new QAction(QIcon(QPixmap(":/next.xpm")), tr("&Next", "next window"), this)),
+      actionNextWindow(new QAction(themeIcon("next", ":/next.xpm"), tr("&Next", "next window"), this)),
       actionPrevWindow(
-              new QAction(QIcon(QPixmap(":/prev.xpm")), tr("&Previous", "previous window"), this))
+              new QAction(themeIcon("prev", ":/prev.xpm"), tr("&Previous", "previous window"), this))
 
 {
     setAttribute(Qt::WA_DeleteOnClose);
@@ -218,6 +315,7 @@ ApplicationWindow::ApplicationWindow()
 
     // Icons
     IconLoader::init();
+    MessageBoxLook::install();
     IconLoader::lumen_ = IconLoader::isLight(palette().color(QPalette::Window));
 
     initFonts();
@@ -239,17 +337,10 @@ ApplicationWindow::ApplicationWindow()
     folders.setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     folders.setContextMenuPolicy(Qt::CustomContextMenu);
 
-    folders.setHeaderLabels(QStringList() << tr("Folder") << QString());
+    folders.setHeaderLabels(QStringList() << tr("Folder"));
     folders.setRootIsDecorated(true);
-    folders.setColumnWidth(1, 0); // helps autoScroll
-    folders.hideColumn(1); // helps autoScroll
-#if QT_VERSION >= 0x050000
     folders.header()->setSectionsClickable(false);
     folders.header()->setSectionResizeMode(QHeaderView::ResizeToContents);
-#else
-    folders.header()->setClickable(false);
-    folders.header()->setResizeMode(QHeaderView::ResizeToContents);
-#endif
     folders.header()->hide();
     folders.setSelectionMode(QTreeWidget::SingleSelection);
 
@@ -277,7 +368,8 @@ ApplicationWindow::ApplicationWindow()
     lv.setRootIsDecorated(false);
     lv.setContextMenuPolicy(Qt::CustomContextMenu);
     lv.setHeaderLabels(QStringList()
-                       << tr("Name") << tr("Type") << tr("View") << tr("Created") << tr("Label"));
+                       << tr("Name") << tr("Type") << tr("View") << tr("Created") << tr("Label")
+                       << tr("Changed"));
     lv.header()->setStretchLastSection(true);
     lv.setMinimumHeight(80);
     lv.setSelectionMode(QTreeWidget::ExtendedSelection);
@@ -285,7 +377,8 @@ ApplicationWindow::ApplicationWindow()
     explorerSplitter->addWidget(&folders);
     explorerSplitter->addWidget(&lv);
     explorerWindow.setWidget(explorerSplitter);
-    explorerSplitter->setSizes(QList<int>() << 50 << 50);
+    folders.setMinimumWidth(110);
+    explorerSplitter->setSizes(QList<int>() << 150 << 250);
     explorerWindow.hide();
 
     logWindow.setObjectName("logWindow"); // this is needed for QMainWindow::restoreState()
@@ -298,11 +391,25 @@ ApplicationWindow::ApplicationWindow()
     logWindow.hide();
 
 #ifdef SCRIPTING_CONSOLE
+    // plugins tell the windows of the program apart by this (scidavisPlugins.window())
+    setProperty("windowId", QString::number(reinterpret_cast<quintptr>(this)));
     consoleWindow.setObjectName("consoleWindow"); // this is needed for QMainWindow::restoreState()
     consoleWindow.setWindowTitle(tr("Scripting Console"));
     addDockWidget(Qt::TopDockWidgetArea, &consoleWindow);
     console.setReadOnly(true);
-    consoleWindow.setWidget(&console);
+    {   // output on top, a one-line prompt below (Up/Down browse the history)
+        QWidget *box = new QWidget(&consoleWindow);
+        QVBoxLayout *lay = new QVBoxLayout(box);
+        lay->setContentsMargins(0, 0, 0, 0);
+        lay->setSpacing(2);
+        lay->addWidget(&console, 1);
+        consoleInput = new QLineEdit(box);
+        consoleInput->setPlaceholderText(tr("Type an expression or statement and press Enter"));
+        consoleInput->installEventFilter(this);
+        lay->addWidget(consoleInput);
+        connect(consoleInput, SIGNAL(returnPressed()), this, SLOT(runConsoleLine()));
+        consoleWindow.setWidget(box);
+    }
     consoleWindow.hide();
 #endif
 
@@ -312,14 +419,21 @@ ApplicationWindow::ApplicationWindow()
     initToolBars();
     initPlot3DToolBar();
     initMainMenu();
+#ifdef SCRIPTING_PYTHON
+    for (const PluginInfo &p : std::as_const(d_plugins))
+        if (!p.startIf.isEmpty() && p.hooks.contains("start") && getSettings().value(p.startIf).toBool())
+            QTimer::singleShot(1200, this, [this]() { runPluginHook("start"); });
+#endif
 
     d_workspace.setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     d_workspace.setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     d_workspace.setActivationOrder(QMdiArea::ActivationHistoryOrder);
     setCentralWidget(&d_workspace);
+    d_workspace.viewport()->installEventFilter(this);
     setAcceptDrops(true);
 
     readSettings();
+    applyTabbedWindows(tabbedWindows);
     createLanguagesList();
     insertTranslatedStrings();
 
@@ -332,8 +446,51 @@ ApplicationWindow::ApplicationWindow()
     connect(this, SIGNAL(modified()), this, SLOT(modifiedProject()));
     connect(&d_workspace, SIGNAL(subWindowActivated(QMdiSubWindow *)), this,
             SLOT(windowActivated(QMdiSubWindow *)));
+    // from the first pass of the event loop on, currentWindow() may fall back to the selected tab
+    QTimer::singleShot(0, this, [this]() { d_started = true; });
     connect(&lv, SIGNAL(itemDoubleClicked(QTreeWidgetItem *, int)), this,
             SLOT(folderItemDoubleClicked(QTreeWidgetItem *, int)));
+    // One click opens a folder, as in the tree beside the list, and shows a window. It is the release of
+    // the button: a line that is dragged opens nothing. The keys stay in the list, for the chosen line.
+    connect(&lv, &FolderListView::itemReleased, this, [this](QTreeWidgetItem *it) {
+        if (QApplication::keyboardModifiers() & (Qt::ControlModifier | Qt::ShiftModifier))
+            return; // several lines are chosen
+        // not now: the list is made anew, and the change of the focus would undo the activation
+        if (it->type() == FolderListItem::FolderType) {
+            lv.ignoreDoubleClick(); // it would come to the list of the folder that is opened
+            FolderListItem *item = ((FolderListItem *)it)->folder()->folderListItem();
+            QTimer::singleShot(0, this, [this, item]() {
+                folders.setCurrentItem(item);
+                lv.setFocus();
+            });
+        } else if (d_pluginItems.contains(it)) {
+            QTimer::singleShot(0, this, [this, w = d_pluginItems.value(it)]() {
+                if (w)
+                    makeActive(w);
+            });
+        } else if (tabbedWindows && it->type() == WindowListItem::WindowType) {
+            QTimer::singleShot(0, this, [this, w = QPointer<MyWidget>(((WindowListItem *)it)->window())]() {
+                if (!w || currentWindow() == w) // closed, or shown already
+                    return;
+                activateSubWindow(w);
+                lv.setFocus();
+            });
+        }
+    });
+    for (FolderListView *view : { &lv, &folders })
+        connect(view, &FolderListView::goUp, this, [this, view]() {
+            Folder *from = current_folder;
+            auto *parent = from ? static_cast<Folder *>(from->parent()) : nullptr;
+            if (!parent)
+                return;
+            folders.setCurrentItem(parent->folderListItem());
+            view->setFocus();
+            for (int i = 0; view == &lv && i < lv.topLevelItemCount(); ++i) {
+                auto *item = dynamic_cast<FolderListItem *>(lv.topLevelItem(i));
+                if (item && item->folder() == from)
+                    lv.setCurrentItem(item);
+            }
+        });
     connect(&lv, SIGNAL(customContextMenuRequested(const QPoint &)), this,
             SLOT(showWindowPopupMenu(const QPoint &)));
     connect(&lv, SIGNAL(dragItems(QList<QTreeWidgetItem *>)), this,
@@ -350,11 +507,6 @@ ApplicationWindow::ApplicationWindow()
             SLOT(scriptError(const QString &, const QString &, int)));
     connect(scriptEnv, SIGNAL(print(const QString &)), this, SLOT(scriptPrint(const QString &)));
 
-#ifdef SEARCH_FOR_UPDATES
-    connect(&http, SIGNAL(finished(QNetworkReply *)), this,
-            SLOT(receivedVersionFile(QNetworkReply *)));
-#endif
-
     // this has to be done after connecting scriptEnv
     scriptEnv->initialize();
 
@@ -364,6 +516,7 @@ ApplicationWindow::ApplicationWindow()
     folders.setDragEnabled(true);
     folders.setAcceptDrops(true);
     folders.setDefaultDropAction(Qt::MoveAction);
+    folders.setAutoExpandDelay(700);
 
     connect(d_project->undoStack(), SIGNAL(canUndoChanged(bool)), actionUndo,
             SLOT(setEnabled(bool)));
@@ -377,10 +530,11 @@ void ApplicationWindow::initFonts()
     int pointSize = appFont.pointSize();
     tableTextFont = appFont;
     tableHeaderFont = appFont;
-    plotAxesFont = QFont(family, pointSize, QFont::Bold, false);
-    plotNumbersFont = QFont(family, pointSize);
-    plotLegendFont = appFont;
-    plotTitleFont = QFont(family, pointSize + 2, QFont::Bold, false);
+    // plots: roomier, lighter defaults (regular axis titles, 11/10/10/12 pt)
+    plotAxesFont = QFont(family, pointSize + 2, QFont::Normal, false);
+    plotNumbersFont = QFont(family, pointSize + 1);
+    plotLegendFont = QFont(family, pointSize + 1);
+    plotTitleFont = QFont(family, pointSize + 3, QFont::Bold, false);
 
     plot3DAxesFont = QFont(family, pointSize, QFont::Bold, false);
     plot3DNumbersFont = QFont(family, pointSize);
@@ -392,18 +546,9 @@ void ApplicationWindow::applyUserSettings()
     updateAppFonts();
     setScriptingLang(defaultScriptingLang);
 
-    d_workspace.setBackground(workspaceColor);
+    applyTheme();
 
     QPalette cg;
-    cg.setColor(QPalette::Base, QColor(panelsColor));
-    qApp->setPalette(cg);
-
-    cg.setColor(QPalette::Text, QColor(panelsTextColor));
-    cg.setColor(QPalette::WindowText, QColor(panelsTextColor));
-    cg.setColor(QPalette::HighlightedText, QColor(panelsTextColor));
-    lv.setPalette(cg);
-    results->setPalette(cg);
-
     cg.setColor(QPalette::Text, QColor(Qt::green));
     cg.setColor(QPalette::HighlightedText, QColor(Qt::darkGreen));
     cg.setColor(QPalette::Base, QColor(Qt::black));
@@ -425,13 +570,18 @@ void ApplicationWindow::initToolBars()
     menu_new_aspect->addAction(actionNewTable);
     menu_new_aspect->addAction(actionNewMatrix);
     menu_new_aspect->addAction(actionNewNote);
+    menu_new_aspect->addAction(tr("New &Python script (.py)"), this, [this]() { newTypedNote("script", ".py"); })
+            ->setObjectName("newPyScript");
+    menu_new_aspect->addAction(tr("New &Markdown note (.md)"), this, [this]() { newTypedNote("note", ".md"); })
+            ->setObjectName("newMdNote");
     menu_new_aspect->addAction(actionNewGraph);
     menu_new_aspect->addAction(actionNewFunctionPlot);
     menu_new_aspect->addAction(actionNewSurfacePlot);
     QToolButton *btn_new_aspect = new QToolButton(this);
     btn_new_aspect->setMenu(menu_new_aspect);
     btn_new_aspect->setPopupMode(QToolButton::InstantPopup);
-    btn_new_aspect->setIcon(QPixmap(":/new_aspect.xpm"));
+    btn_new_aspect->setIcon(themeIcon("new_aspect", ":/new_aspect.xpm"));
+    btn_new_aspect->setObjectName("btnNewAspect");
     btn_new_aspect->setToolTip(tr("New Aspect"));
     file_tools->addWidget(btn_new_aspect);
 
@@ -444,7 +594,26 @@ void ApplicationWindow::initToolBars()
     file_tools->addSeparator();
 
     file_tools->addAction(actionPrint);
-    file_tools->addAction(actionExportPDF);
+    {
+        // Export button: a click saves the PDF, the arrow offers the other formats
+        QMenu *menu_export = new QMenu(this);
+        menu_export->addAction(actionExportPDF);
+        menu_export->addSeparator();
+        menu_export->addAction(tr("Graph as image or SVG (PNG, JPG, SVG ...)") + "...", this,
+                               SLOT(exportGraph()))->setObjectName("expImage");
+        menu_export->addAction(tr("All graphs") + "...", this, SLOT(exportAllGraphs()))
+                ->setObjectName("expAll");
+        menu_export->addSeparator();
+        menu_export->addAction(tr("To &pgfplots (.tex)..."), this, SLOT(exportPgfplots()))
+                ->setObjectName("expPgf");
+        menu_export->addAction(tr("To &gnuplot script..."), this, SLOT(exportGnuplot()))
+                ->setObjectName("expGnuplot");
+        QToolButton *btn_export = new QToolButton(this);
+        btn_export->setDefaultAction(actionExportPDF);
+        btn_export->setMenu(menu_export);
+        btn_export->setPopupMode(QToolButton::MenuButtonPopup);
+        file_tools->addWidget(btn_export);
+    }
 
     file_tools->addSeparator();
 
@@ -463,6 +632,7 @@ void ApplicationWindow::initToolBars()
     edit_tools->addAction(actionCopySelection);
     edit_tools->addAction(actionPasteSelection);
     edit_tools->addAction(actionClearSelection);
+    addPluginPlace(edit_tools, "toolbar");
 
     graph_tools = new QToolBar(tr("Graph"), this);
     graph_tools->setObjectName("graph_tools"); // this is needed for QMainWindow::restoreState()
@@ -475,7 +645,7 @@ void ApplicationWindow::initToolBars()
     btnPointer = new QAction(tr("Disable &Tools"), this);
     btnPointer->setActionGroup(dataTools);
     btnPointer->setCheckable(true);
-    btnPointer->setIcon(QIcon(QPixmap(":/pointer.xpm")));
+    btnPointer->setIcon(themeIcon("pointer", ":/pointer.xpm"));
     btnPointer->setChecked(true);
     graph_tools->addAction(btnPointer);
 
@@ -485,7 +655,7 @@ void ApplicationWindow::initToolBars()
     QToolButton *btn_layers = new QToolButton(this);
     btn_layers->setMenu(menu_layers);
     btn_layers->setPopupMode(QToolButton::InstantPopup);
-    btn_layers->setIcon(QPixmap(":/arrangeLayers.xpm"));
+    btn_layers->setIcon(themeIcon("arrangeLayers", ":/arrangeLayers.xpm"));
     btn_layers->setToolTip(tr("Manage layers"));
     graph_tools->addWidget(btn_layers);
 
@@ -498,7 +668,7 @@ void ApplicationWindow::initToolBars()
     QToolButton *btn_curves = new QToolButton(this);
     btn_curves->setMenu(menu_curves);
     btn_curves->setPopupMode(QToolButton::InstantPopup);
-    btn_curves->setIcon(QPixmap(":/curves.xpm"));
+    btn_curves->setIcon(themeIcon("curves", ":/curves.xpm"));
     btn_curves->setToolTip(tr("Add curves / error bars"));
     graph_tools->addWidget(btn_curves);
 
@@ -510,13 +680,13 @@ void ApplicationWindow::initToolBars()
     QToolButton *btn_plot_enrichments = new QToolButton(this);
     btn_plot_enrichments->setMenu(menu_plot_enrichments);
     btn_plot_enrichments->setPopupMode(QToolButton::InstantPopup);
-    btn_plot_enrichments->setIcon(QPixmap(":/text.xpm"));
+    btn_plot_enrichments->setIcon(themeIcon("text", ":/text.xpm"));
     btn_plot_enrichments->setToolTip(tr("Enrichments"));
     graph_tools->addWidget(btn_plot_enrichments);
 
     actionAddText = new QAction(tr("Add &Text"), this);
     actionAddText->setShortcut(tr("ALT+T"));
-    actionAddText->setIcon(QIcon(QPixmap(":/text.xpm")));
+    actionAddText->setIcon(themeIcon("text", ":/text.xpm"));
     actionAddText->setCheckable(true);
     connect(actionAddText, SIGNAL(triggered()), this, SLOT(addText()));
     menu_plot_enrichments->addAction(actionAddText);
@@ -525,14 +695,14 @@ void ApplicationWindow::initToolBars()
     btnArrow->setShortcut(tr("CTRL+ALT+A"));
     btnArrow->setActionGroup(dataTools);
     btnArrow->setCheckable(true);
-    btnArrow->setIcon(QIcon(QPixmap(":/arrow.xpm")));
+    btnArrow->setIcon(themeIcon("arrow", ":/arrow.xpm"));
     menu_plot_enrichments->addAction(btnArrow);
 
     btnLine = new QAction(tr("Draw &Line"), this);
     btnLine->setShortcut(tr("CTRL+ALT+L"));
     btnLine->setActionGroup(dataTools);
     btnLine->setCheckable(true);
-    btnLine->setIcon(QIcon(QPixmap(":/lPlot.xpm")));
+    btnLine->setIcon(themeIcon("lPlot", ":/lPlot.xpm"));
     menu_plot_enrichments->addAction(btnLine);
 
     menu_plot_enrichments->addAction(actionTimeStamp);
@@ -545,14 +715,14 @@ void ApplicationWindow::initToolBars()
     btnZoomIn->setShortcut(tr("Ctrl++"));
     btnZoomIn->setActionGroup(dataTools);
     btnZoomIn->setCheckable(true);
-    btnZoomIn->setIcon(QIcon(QPixmap(":/zoom.xpm")));
+    btnZoomIn->setIcon(themeIcon("zoom", ":/zoom.xpm"));
     graph_tools->addAction(btnZoomIn);
 
     btnZoomOut = new QAction(tr("&Zoom Out"), this);
     btnZoomOut->setShortcut(tr("Ctrl+-"));
     btnZoomOut->setActionGroup(dataTools);
     btnZoomOut->setCheckable(true);
-    btnZoomOut->setIcon(QIcon(QPixmap(":/zoomOut.xpm")));
+    btnZoomOut->setIcon(themeIcon("zoomOut", ":/zoomOut.xpm"));
     graph_tools->addAction(btnZoomOut);
 
     graph_tools->addAction(actionUnzoom);
@@ -562,34 +732,34 @@ void ApplicationWindow::initToolBars()
     btnPicker = new QAction(tr("S&creen Reader"), this);
     btnPicker->setActionGroup(dataTools);
     btnPicker->setCheckable(true);
-    btnPicker->setIcon(QIcon(QPixmap(":/cursor_16.xpm")));
+    btnPicker->setIcon(themeIcon("cursor_16", ":/cursor_16.xpm"));
     graph_tools->addAction(btnPicker);
 
     btnCursor = new QAction(tr("&Data Reader"), this);
     btnCursor->setShortcut(tr("CTRL+D"));
     btnCursor->setActionGroup(dataTools);
     btnCursor->setCheckable(true);
-    btnCursor->setIcon(QIcon(QPixmap(":/select.xpm")));
+    btnCursor->setIcon(themeIcon("select", ":/select.xpm"));
     graph_tools->addAction(btnCursor);
 
     btnSelect = new QAction(tr("&Select Data Range"), this);
     btnSelect->setShortcut(tr("ALT+S"));
     btnSelect->setActionGroup(dataTools);
     btnSelect->setCheckable(true);
-    btnSelect->setIcon(QIcon(QPixmap(":/cursors.xpm")));
+    btnSelect->setIcon(themeIcon("cursors", ":/cursors.xpm"));
     graph_tools->addAction(btnSelect);
 
     btnMovePoints = new QAction(tr("&Move Data Points..."), this);
     btnMovePoints->setShortcut(tr("Ctrl+ALT+M"));
     btnMovePoints->setActionGroup(dataTools);
     btnMovePoints->setCheckable(true);
-    btnMovePoints->setIcon(QIcon(QPixmap(":/hand.xpm")));
+    btnMovePoints->setIcon(themeIcon("hand", ":/hand.xpm"));
 
     btnRemovePoints = new QAction(tr("Remove &Bad Data Points..."), this);
     btnRemovePoints->setShortcut(tr("Alt+B"));
     btnRemovePoints->setActionGroup(dataTools);
     btnRemovePoints->setCheckable(true);
-    btnRemovePoints->setIcon(QIcon(QPixmap(":/gomme.xpm")));
+    btnRemovePoints->setIcon(themeIcon("gomme", ":/gomme.xpm"));
 
     connect(dataTools, SIGNAL(triggered(QAction *)), this, SLOT(pickDataTool(QAction *)));
 
@@ -602,7 +772,7 @@ void ApplicationWindow::initToolBars()
     QToolButton *btn_plot_linespoints = new QToolButton(this);
     btn_plot_linespoints->setMenu(menu_plot_linespoints);
     btn_plot_linespoints->setPopupMode(QToolButton::InstantPopup);
-    btn_plot_linespoints->setIcon(QPixmap(":/lpPlot.xpm"));
+    btn_plot_linespoints->setIcon(themeIcon("lpPlot", ":/lpPlot.xpm"));
     btn_plot_linespoints->setToolTip(tr("Lines and/or symbols"));
     plot_tools->addWidget(btn_plot_linespoints);
     menu_plot_linespoints->addAction(actionPlotL);
@@ -617,7 +787,7 @@ void ApplicationWindow::initToolBars()
     QToolButton *btn_plot_bars = new QToolButton(this);
     btn_plot_bars->setMenu(menu_plot_bars);
     btn_plot_bars->setPopupMode(QToolButton::InstantPopup);
-    btn_plot_bars->setIcon(QPixmap(":/vertBars.xpm"));
+    btn_plot_bars->setIcon(themeIcon("vertBars", ":/vertBars.xpm"));
     plot_tools->addWidget(btn_plot_bars);
     menu_plot_bars->addAction(actionPlotVerticalBars);
     menu_plot_bars->addAction(actionPlotHorizontalBars);
@@ -631,7 +801,7 @@ void ApplicationWindow::initToolBars()
     QToolButton *btn_plot_vect = new QToolButton(this);
     btn_plot_vect->setMenu(menu_plot_vect);
     btn_plot_vect->setPopupMode(QToolButton::InstantPopup);
-    btn_plot_vect->setIcon(QPixmap(":/vectXYXY.xpm"));
+    btn_plot_vect->setIcon(themeIcon("vectXYXY", ":/vectXYXY.xpm"));
     plot_tools->addWidget(btn_plot_vect);
     menu_plot_vect->addAction(actionPlotVectXYXY);
     menu_plot_vect->addAction(actionPlotVectXYAM);
@@ -660,6 +830,11 @@ void ApplicationWindow::initToolBars()
             SLOT(showStatusBarContextMenu(const QPoint &)));
 
     statusBar()->addWidget(d_status_info, 1);
+    d_selection_info = new QLabel(this);
+    d_selection_info->setObjectName("selectionInfo");
+    d_selection_info->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    statusBar()->addPermanentWidget(d_selection_info);
+    d_selection_info->hide();
 
     matrix_plot_tools = new QToolBar(tr("Matrix Plot"), this);
     matrix_plot_tools->setObjectName("matrix_plot_tools");
@@ -694,7 +869,7 @@ void ApplicationWindow::lockToolbar(const bool status)
         plot_tools->setMovable(false);
         table_tools->setMovable(false);
         matrix_plot_tools->setMovable(false);
-        locktoolbar->setIcon(QIcon(QPixmap(":/lock.xpm")));
+        locktoolbar->setIcon(themeIcon("lock", ":/lock.xpm"));
     } else {
         file_tools->setMovable(true);
         edit_tools->setMovable(true);
@@ -703,12 +878,30 @@ void ApplicationWindow::lockToolbar(const bool status)
         plot_tools->setMovable(true);
         table_tools->setMovable(true);
         matrix_plot_tools->setMovable(true);
-        locktoolbar->setIcon(QIcon(QPixmap(":/unlock.xpm")));
+        locktoolbar->setIcon(themeIcon("unlock", ":/unlock.xpm"));
     }
+}
+
+static QString s_dateLanguage;
+
+QString ApplicationWindow::localizedDateTime(const QDateTime &dt)
+{
+    return QLocale(s_dateLanguage.isEmpty() ? QLocale().name() : s_dateLanguage)
+            .toString(dt, QLocale::ShortFormat);
 }
 
 void ApplicationWindow::insertTranslatedStrings()
 {
+    s_dateLanguage = appLanguage;
+    qApp->setProperty("scidavisLanguage", appLanguage);
+    if (projectname == "untitled") { // the root folder of a new project: its name is translated too
+        Folder *root = projectFolder();
+        if (root && root->folderListItem()) {
+            root->setName(tr("UNTITLED"));
+            root->folderListItem()->setText(0, tr("UNTITLED"));
+            root->setBirthDate(localizedDateTime(QDateTime::currentDateTime()));
+        }
+    }
     if (projectname == "untitled")
         setWindowTitle(tr("SciDAVis - untitled"));
 
@@ -717,6 +910,7 @@ void ApplicationWindow::insertTranslatedStrings()
     lv.headerItem()->setText(2, tr("View"));
     lv.headerItem()->setText(3, tr("Created"));
     lv.headerItem()->setText(4, tr("Label"));
+    lv.headerItem()->setText(5, tr("Changed"));
 
     explorerWindow.setWindowTitle(tr("Project Explorer"));
     logWindow.setWindowTitle(tr("Results Log"));
@@ -750,6 +944,10 @@ void ApplicationWindow::insertTranslatedStrings()
 
     type->setTitle(tr("&New"));
     recent->setTitle(tr("&Recent Projects"));
+    if (recentData)
+        recentData->setTitle(tr("Recent &Data Files"));
+    updateRecentProjectsList(); // their entries "Clear list" and "Reopen last project at startup"
+    updateRecentDataList();
     exportPlot->setTitle(tr("&Export Graph"));
 
     specialPlot->setTitle(tr("Special Line/Symb&ol"));
@@ -788,6 +986,8 @@ void ApplicationWindow::initMainMenu()
 
     recent = file->addMenu(tr("&Recent Projects"));
     recent->setFont(appFont);
+    recentData = file->addMenu(tr("Recent &Data Files"));
+    recentData->setFont(appFont);
 
     file->addSeparator();
 
@@ -805,8 +1005,16 @@ void ApplicationWindow::initMainMenu()
     file->addSeparator();
 
     exportPlot = file->addMenu(tr("&Export Graph"));
+    exportPlot->setIcon(themeIcon("export", ":/export.png"));
     exportPlot->addAction(actionExportGraph);
     exportPlot->addAction(actionExportAllGraphs);
+    exportPlot->addSeparator();
+    exportPlot->addAction(tr("To &pgfplots (.tex)..."), this, SLOT(exportPgfplots()))
+            ->setObjectName("menuPgf");
+    exportPlot->addAction(tr("To &gnuplot script..."), this, SLOT(exportGnuplot()))
+            ->setObjectName("menuGnuplot");
+    exportPlot->addAction(tr("&Open in gnuplot"), this, SLOT(openInGnuplot()))
+            ->setObjectName("menuOpenGnuplot");
 
     file->addAction(actionPrint);
     file->addAction(actionPrintAllPlots);
@@ -839,6 +1047,8 @@ void ApplicationWindow::initMainMenu()
     edit->addAction(actionClearLogInfo);
 
     edit->addSeparator();
+    edit->addAction(actionCommandPalette);
+    edit->addSeparator();
 
     edit->addAction(actionShowConfigureDialog);
 
@@ -857,9 +1067,12 @@ void ApplicationWindow::initMainMenu()
     view->addAction(actionShowExplorer);
     view->addAction(actionShowLog);
     view->addAction(actionShowHistory);
+    view->addAction(actionPropertyPanel);
+    view->addAction(actionStartPage);
 #ifdef SCRIPTING_CONSOLE
     view->addAction(actionShowConsole);
 #endif
+    addPluginPlace(view, "view");
 
     graph = new QMenu(this);
     graph->setFont(appFont);
@@ -882,6 +1095,8 @@ void ApplicationWindow::initMainMenu()
     graph->addAction(actionAddLayer);
     graph->addAction(actionDeleteLayer);
     graph->addAction(actionShowLayerDialog);
+    graph->addSeparator();
+    addPluginPlace(graph, "graph");
 
     plot3DMenu = new QMenu(this);
     plot3DMenu->setFont(appFont);
@@ -947,6 +1162,7 @@ void ApplicationWindow::initMainMenu()
     calcul->addAction(actionInterpolate);
     calcul->addAction(actionFFT);
     calcul->addSeparator();
+    addPluginActions(calcul);
 
     d_quick_fit_menu = new QMenu(this);
     d_quick_fit_menu->setTitle(tr("&Quick Fit"));
@@ -971,8 +1187,6 @@ void ApplicationWindow::initMainMenu()
     multiPeakMenu->setFont(appFont);
     multiPeakMenu->addAction(actionMultiPeakGauss);
     multiPeakMenu->addAction(actionMultiPeakLorentz);
-
-    d_quick_fit_menu->addSeparator();
 
     calcul->addMenu(d_quick_fit_menu);
     calcul->addAction(actionShowFitDialog);
@@ -1100,6 +1314,7 @@ void ApplicationWindow::initTableAnalysisMenu()
     dataMenu->addSeparator();
     dataMenu->addAction(actionFFT);
     dataMenu->addSeparator();
+    addPluginActions(dataMenu);
     dataMenu->addAction(actionCorrelate);
     dataMenu->addAction(actionAutoCorrelate);
     dataMenu->addSeparator();
@@ -1123,6 +1338,11 @@ void ApplicationWindow::customMenu(MyWidget *w)
     scriptingMenu->addAction(actionScriptingLang);
 #endif
     scriptingMenu->addAction(actionRestartScripting);
+    for (QMenu *m : std::as_const(d_pluginMenus))
+        scriptingMenu->addMenu(m);
+    if (pluginsMenu)
+        scriptingMenu->addMenu(pluginsMenu);
+    scriptingMenu->addAction(actionJournal);
 
     // these use the same keyboard shortcut (Ctrl+Return) and should not be enabled at the same time
     actionNoteEvaluate->setEnabled(false);
@@ -1135,6 +1355,9 @@ void ApplicationWindow::customMenu(MyWidget *w)
         actionPasteSelection->setEnabled(true);
         actionClearSelection->setEnabled(true);
         actionSaveTemplate->setEnabled(true);
+        // for tables and for graphs only: nothing happened when they were chosen from another window
+        actionShowExportASCIIDialog->setEnabled(false);
+        exportPlot->setEnabled(false);
 
         if (w->inherits("MultiLayer")) {
             menuBar()->addMenu(graph);
@@ -1143,7 +1366,6 @@ void ApplicationWindow::customMenu(MyWidget *w)
             menuBar()->addMenu(format);
 
             exportPlot->setEnabled(true);
-            actionShowExportASCIIDialog->setEnabled(false);
             // file->setItemEnabled (closeID,true);
 
             format->clear();
@@ -1177,12 +1399,13 @@ void ApplicationWindow::customMenu(MyWidget *w)
             menuBar()->addMenu(dataMenu);
 
             actionShowExportASCIIDialog->setEnabled(true);
-            exportPlot->setEnabled(false);
             // file->setItemEnabled (closeID,true);
 
             tableMenu->clear();
             static_cast<Table *>(w)->d_future_table->fillProjectMenu(tableMenu);
             tableMenu->addSeparator();
+            actionReloadFile->setEnabled(!static_cast<Table *>(w)->d_future_table->importSource().isEmpty());
+            tableMenu->addAction(actionReloadFile);
             tableMenu->addAction(actionShowExportASCIIDialog);
             tableMenu->addSeparator();
             tableMenu->addAction(actionConvertTable);
@@ -1216,8 +1439,11 @@ void ApplicationWindow::customMenu(MyWidget *w)
             disableActions();
 
         menuBar()->addMenu(windowsMenu);
-    } else
+    } else {
         disableActions();
+        if (!d_workspace.subWindowList().isEmpty()) // hidden ones: they are chosen there
+            menuBar()->addMenu(windowsMenu);
+    }
 
     menuBar()->addMenu(help);
 }
@@ -1378,14 +1604,18 @@ void ApplicationWindow::customToolBars(MyWidget *w)
         graph_3D_tools->setEnabled(false);
         matrix_plot_tools->setEnabled(false);
     }
+    // The two special bars (3D surface, matrix plot) are only shown while they can be used: they
+    // were two rows of greyed buttons over every table and note.
+    graph_3D_tools->setVisible(graph_3D_tools->isEnabled());
+    matrix_plot_tools->setVisible(matrix_plot_tools->isEnabled());
 }
 
 void ApplicationWindow::plot3DRibbon()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("Table"))
+    if (!currentWindow() || !currentWindow()->inherits("Table"))
         return;
 
-    Table *table = static_cast<Table *>(d_workspace.activeSubWindow());
+    Table *table = static_cast<Table *>(currentWindow());
     if (table->selectedColumns().count() == 1) {
         if (!validFor3DPlot(table))
             return;
@@ -1417,7 +1647,7 @@ void ApplicationWindow::plot3DWireSurface()
 
 void ApplicationWindow::plot3DBars()
 {
-    MyWidget *w = (MyWidget *)d_workspace.activeSubWindow();
+    MyWidget *w = (MyWidget *)currentWindow();
     if (!w)
         return;
 
@@ -1437,7 +1667,7 @@ void ApplicationWindow::plot3DBars()
 
 void ApplicationWindow::plot3DScatter()
 {
-    MyWidget *w = (MyWidget *)d_workspace.activeSubWindow();
+    MyWidget *w = (MyWidget *)currentWindow();
     if (!w)
         return;
 
@@ -1457,7 +1687,7 @@ void ApplicationWindow::plot3DScatter()
 
 void ApplicationWindow::plot3DTrajectory()
 {
-    MyWidget *w = (MyWidget *)d_workspace.activeSubWindow();
+    MyWidget *w = (MyWidget *)currentWindow();
     if (!w)
         return;
 
@@ -1476,10 +1706,10 @@ void ApplicationWindow::plot3DTrajectory()
 
 void ApplicationWindow::plotPie()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("Table"))
+    if (!currentWindow() || !currentWindow()->inherits("Table"))
         return;
 
-    Table *table = static_cast<Table *>(d_workspace.activeSubWindow());
+    Table *table = static_cast<Table *>(currentWindow());
 
     if (table->selectedColumns().count() != 1) {
         QMessageBox::warning(this, tr("Plot error"),
@@ -1501,10 +1731,10 @@ void ApplicationWindow::plotPie()
 
 void ApplicationWindow::plotVectXYXY()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("Table"))
+    if (!currentWindow() || !currentWindow()->inherits("Table"))
         return;
 
-    Table *table = static_cast<Table *>(d_workspace.activeSubWindow());
+    Table *table = static_cast<Table *>(currentWindow());
 
     if (!validFor2DPlot(table, Graph::VectXYXY))
         return;
@@ -1520,10 +1750,10 @@ void ApplicationWindow::plotVectXYXY()
 
 void ApplicationWindow::plotVectXYAM()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("Table"))
+    if (!currentWindow() || !currentWindow()->inherits("Table"))
         return;
 
-    Table *table = static_cast<Table *>(d_workspace.activeSubWindow());
+    Table *table = static_cast<Table *>(currentWindow());
 
     if (!validFor2DPlot(table, Graph::VectXYAM))
         return;
@@ -1537,11 +1767,154 @@ void ApplicationWindow::plotVectXYAM()
                              tr("Please select four columns for this operation!"));
 }
 
+// Most toolbar icons are dark artwork on a transparent background. On the dark theme they used to sit on
+// light "chips"; now the icon of every tool button is drawn with its lightness turned over (dark lines
+// become light, the colours stay), so the buttons look like the rest of the dark window.
+class LightIconStyle : public QProxyStyle
+{
+public:
+    explicit LightIconStyle(const QString &base) : QProxyStyle(base) { }
+
+    void drawControl(ControlElement el, const QStyleOption *opt, QPainter *p,
+                     const QWidget *w) const override
+    {
+        if (el == CE_ToolButtonLabel) {
+            if (auto tb = qstyleoption_cast<const QStyleOptionToolButton *>(opt)) {
+                QStyleOptionToolButton t(*tb);
+                t.icon = lighten(tb->icon, tb->iconSize);
+                QProxyStyle::drawControl(el, &t, p, w);
+                return;
+            }
+        }
+        QProxyStyle::drawControl(el, opt, p, w);
+    }
+
+    static QIcon lighten(const QIcon &icon, const QSize &size)
+    {
+        if (icon.isNull() || isThemeIcon(icon)) // the SVG icons already follow the theme
+            return icon;
+        static QHash<QString, QIcon> cache;
+        const QString key = QString::number(icon.cacheKey()) + "/" + QString::number(size.width());
+        auto it = cache.constFind(key);
+        if (it != cache.constEnd())
+            return it.value();
+        QImage img = icon.pixmap(size * 2).toImage().convertToFormat(QImage::Format_ARGB32);
+        for (int y = 0; y < img.height(); ++y) {
+            QRgb *line = reinterpret_cast<QRgb *>(img.scanLine(y));
+            for (int x = 0; x < img.width(); ++x) {
+                const int a = qAlpha(line[x]);
+                if (!a)
+                    continue;
+                int h, sat, l, al;
+                QColor(line[x]).getHsl(&h, &sat, &l, &al);
+                QColor c = QColor::fromHsl(h < 0 ? 0 : h, sat, 255 - l);
+                c.setAlpha(a);
+                line[x] = c.rgba();
+            }
+        }
+        QPixmap pm = QPixmap::fromImage(img);
+        pm.setDevicePixelRatio(pm.width() / double(qMax(1, size.width())));
+        const QIcon res(pm);
+        cache.insert(key, res);
+        return res;
+    }
+};
+
+//! Look of one tool bar for the theme (also used for the bar of a note that is made later)
+static void styleToolBar(QToolBar *tb, bool dark)
+{
+    static const QString darkSheet = QStringLiteral(
+        "QToolButton { background: transparent; border: 1px solid transparent; border-radius: 3px; margin: 1px; }"
+        "QToolButton:hover { background: #3d4046; border-color: #5a5e66; }"
+        "QToolButton:checked, QToolButton:pressed { background: #3f5f8f; border-color: #6d95cf; }"
+        "QToolButton::menu-indicator { image: none; }");
+    // The style of Windows 11 fills a checked button with the accent colour of the system, which can be
+    // nearly black: the dark icon on it was not seen.
+    static const QString lightSheet = QStringLiteral(
+        "QToolButton { background: transparent; border: 1px solid transparent; border-radius: 3px; margin: 1px; }"
+        "QToolButton:hover { background: #e4e9f0; border-color: #c3ccd8; }"
+        "QToolButton:checked, QToolButton:pressed { background: #cfe0f5; border-color: #8fb4e3; }"
+        "QToolButton::menu-indicator { image: none; }");
+    const bool win11 = qApp->style()->objectName().compare("windows11", Qt::CaseInsensitive) == 0;
+    // One style for all tool bars and for the whole life of the program. (Each bar had its own, deleted at a
+    // change of the theme, while a widget inside could still point at it: a crash in setStyle().)
+    static LightIconStyle *const light = [] {
+        auto *style = new LightIconStyle(QStringLiteral("Fusion")); // as the dark theme
+        style->setParent(qApp); // deleted with the program, after its widgets
+        return style;
+    }();
+    tb->setStyleSheet(QString()); // or the buttons keep the style from before under the new sheet
+    if (dark)
+        tb->setStyle(light);
+    else
+        tb->setStyle(nullptr);
+    tb->setStyleSheet(dark ? darkSheet : win11 ? lightSheet : QString());
+}
+
+//! What a note is, told by its name: the explorer and the tab show it with its own icon.
+struct NoteKind
+{
+    QString type; //!< text of the Type column
+    QString badge; //!< one letter on the icon ("" = the plain note icon)
+    QColor color;
+};
+
+static NoteKind noteKind(const QString &name)
+{
+    if (name.startsWith("IPython_session") || name.startsWith("IPython-session"))
+        return { QObject::tr("IPython session"), "I", QColor(0xe0, 0x7b, 0x1a) };
+    if (name.endsWith(".py", Qt::CaseInsensitive))
+        return { QObject::tr("Python script"), "P", QColor(0x37, 0x76, 0xab) };
+    if (name.endsWith(".md", Qt::CaseInsensitive) || name.endsWith(".markdown", Qt::CaseInsensitive))
+        return { QObject::tr("Markdown"), "M", QColor(0x4a, 0x5a, 0x6a) };
+    return { QObject::tr("Note"), QString(), QColor() };
+}
+
+//! The note icon with a small coloured label (P, M, I) in the corner; drawn at twice the size so
+//! that it stays sharp on a HiDPI screen.
+static QIcon noteIcon(const NoteKind &k)
+{
+    if (k.badge.isEmpty())
+        return themeIcon("note", ":/note.xpm");
+    static QHash<QString, QIcon> cache;
+    if (cache.contains(k.badge))
+        return cache.value(k.badge);
+    QPixmap pm = QPixmap(":/note.xpm").scaled(32, 32, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    const QRectF r(14.5, 15.5, 17, 16);
+    p.setPen(QPen(Qt::white, 2));
+    p.setBrush(k.color);
+    p.drawRoundedRect(r, 3.5, 3.5);
+    QFont f = p.font();
+    f.setBold(true);
+    f.setPixelSize(15);
+    p.setFont(f);
+    p.setPen(Qt::white);
+    p.drawText(r, Qt::AlignCenter, k.badge);
+    p.end();
+    pm.setDevicePixelRatio(2);
+    const QIcon ic(pm);
+    cache.insert(k.badge, ic);
+    return ic;
+}
+
 void ApplicationWindow::renameListViewItem(const QString &oldName, const QString &newName)
 {
     QTreeWidgetItem *it = lv.findItems(oldName, Qt::MatchExactly | Qt::MatchCaseSensitive).value(0);
-    if (it)
+    if (it) {
         it->setText(0, newName);
+        if (auto wli = dynamic_cast<WindowListItem *>(it)) {
+            if (wli->window() && wli->window()->inherits("Note")) { // the kind may follow the name
+                const NoteKind k = noteKind(newName);
+                it->setIcon(0, noteIcon(k));
+                it->setText(1, k.type);
+                wli->window()->setWindowIcon(noteIcon(k));
+                if (auto *note = qobject_cast<Note *>(wli->window()))
+                    note->setNoteName(newName); // .py / .md: colours, menu and run commands follow
+            }
+        }
+    }
 }
 
 void ApplicationWindow::setListViewLabel(const QString &caption, const QString &label)
@@ -1549,6 +1922,7 @@ void ApplicationWindow::setListViewLabel(const QString &caption, const QString &
     QTreeWidgetItem *it = lv.findItems(caption, Qt::MatchExactly | Qt::MatchCaseSensitive).value(0);
     if (it)
         it->setText(4, label);
+    updateMainTitle(); // the label of a window is usually the file it came from
 }
 
 void ApplicationWindow::setListViewDate(const QString &caption, const QString &date)
@@ -1558,11 +1932,42 @@ void ApplicationWindow::setListViewDate(const QString &caption, const QString &d
         it->setText(3, date);
 }
 
+// Hidden windows stay in the project explorer; show them dimmed and in italics.
+static void styleWindowListItem(QTreeWidgetItem *it, bool hidden)
+{
+    if (!it || !it->treeWidget())
+        return;
+    QFont f = it->treeWidget()->font();
+    f.setItalic(hidden);
+    const QBrush dim = it->treeWidget()->palette().brush(QPalette::Disabled, QPalette::Text);
+    for (int c = 0; c < it->columnCount(); ++c) {
+        it->setFont(c, f);
+        it->setForeground(c, hidden ? dim : QBrush());
+    }
+}
+
 void ApplicationWindow::setListView(const QString &caption, const QString &view)
 {
     QTreeWidgetItem *it = lv.findItems(caption, Qt::MatchExactly | Qt::MatchCaseSensitive).value(0);
     if (it)
         it->setText(2, view);
+}
+
+// The data of a 3D plot, "T_1(X),T_2(Y),T_3(Z)", after a table or a column of it got another name; "T"
+// must not be found in "T1_1", nor in the formula of a function.
+static void rename3DColumns(Graph3D *plot, const QString &oldStart, const QString &newStart)
+{
+    if (plot->userFunction())
+        return;
+    QStringList columns = plot->formula().split(",");
+    bool changed = false;
+    for (QString &c : columns)
+        if (c.startsWith(oldStart)) {
+            c = newStart + c.mid(oldStart.length());
+            changed = true;
+        }
+    if (changed)
+        plot->setPlotAssociation(columns.join(","));
 }
 
 void ApplicationWindow::updateTableNames(const QString &oldName, const QString &newName)
@@ -1574,11 +1979,7 @@ void ApplicationWindow::updateTableNames(const QString &oldName, const QString &
             foreach (QWidget *widget, gr_lst)
                 ((Graph *)widget)->updateCurveNames(oldName, newName);
         } else if (w->inherits("Graph3D")) {
-            QString name = ((Graph3D *)w)->formula();
-            if (name.contains(oldName, Qt::CaseSensitive)) {
-                name.replace(oldName, newName);
-                ((Graph3D *)w)->setPlotAssociation(name);
-            }
+            rename3DColumns((Graph3D *)w, oldName + "_", newName + "_");
         }
     }
 }
@@ -1592,11 +1993,7 @@ void ApplicationWindow::updateColNames(const QString &oldName, const QString &ne
             foreach (QWidget *widget, gr_lst)
                 ((Graph *)widget)->updateCurveNames(oldName, newName, false);
         } else if (w->inherits("Graph3D")) {
-            QString name = ((Graph3D *)w)->formula();
-            if (name.contains(oldName)) {
-                name.replace(oldName, newName);
-                ((Graph3D *)w)->setPlotAssociation(name);
-            }
+            rename3DColumns((Graph3D *)w, oldName + "(", newName + "(");
         }
     }
 }
@@ -1606,11 +2003,8 @@ void ApplicationWindow::changeMatrixName(const QString &oldName, const QString &
     QList<MyWidget *> lst = windowsList();
     foreach (MyWidget *w, lst) {
         if (w->inherits("Graph3D")) {
-            QString s = ((Graph3D *)w)->formula();
-            if (s.contains(oldName)) {
-                s.replace(oldName, newName);
-                ((Graph3D *)w)->setPlotAssociation(s);
-            }
+            if (((Graph3D *)w)->formula() == "matrix<" + oldName + ">")
+                ((Graph3D *)w)->setPlotAssociation("matrix<" + newName + ">");
         } else if (w->inherits("MultiLayer")) {
             QWidgetList graphsList = ((MultiLayer *)w)->graphPtrs();
             foreach (QWidget *gr_widget, graphsList) {
@@ -1631,6 +2025,14 @@ void ApplicationWindow::remove3DMatrixPlots(Matrix *m)
     if (!m)
         return;
 
+    auto removeMaps = [m](Graph *g) {
+        for (int i = g->curves() - 1; i >= 0; i--) {
+            Spectrogram *sp = (Spectrogram *)g->plotItem(i);
+            if (sp && sp->rtti() == QwtPlotItem::Rtti_PlotSpectrogram && sp->matrix() == m)
+                g->removeCurve(i);
+        }
+    };
+
     QApplication::setOverrideCursor(QCursor(Qt::WaitCursor));
 
     QList<MyWidget *> windows = windowsList();
@@ -1639,16 +2041,12 @@ void ApplicationWindow::remove3DMatrixPlots(Matrix *m)
             ((Graph3D *)w)->clearData();
         else if (w->inherits("MultiLayer")) {
             QWidgetList graphsList = ((MultiLayer *)w)->graphPtrs();
-            for (int j = 0; j < (int)graphsList.count(); j++) {
-                Graph *g = (Graph *)graphsList.at(j);
-                for (int i = 0; i < g->curves(); i++) {
-                    Spectrogram *sp = (Spectrogram *)g->plotItem(i);
-                    if (sp && sp->rtti() == QwtPlotItem::Rtti_PlotSpectrogram && sp->matrix() == m)
-                        g->removeCurve(i);
-                }
-            }
+            for (QWidget *graph : graphsList)
+                removeMaps((Graph *)graph);
         }
     }
+    if (lastCopiedLayer)
+        removeMaps(lastCopiedLayer);
     QApplication::restoreOverrideCursor();
 }
 
@@ -1726,7 +2124,7 @@ void ApplicationWindow::change3DMatrix()
     ad->setWindowTitle(tr("Choose matrix to plot"));
     ad->setCurveNames(matrixNames());
 
-    Graph3D *g = (Graph3D *)d_workspace.activeSubWindow();
+    auto *g = qobject_cast<Graph3D *>(currentWindow());
     if (g && g->matrix())
         ad->setCurentDataSet(g->matrix()->name());
     ad->exec();
@@ -1734,8 +2132,8 @@ void ApplicationWindow::change3DMatrix()
 
 void ApplicationWindow::change3DMatrix(const QString &matrix_name)
 {
-    if (d_workspace.activeSubWindow() && d_workspace.activeSubWindow()->inherits("Graph3D")) {
-        Graph3D *g = (Graph3D *)d_workspace.activeSubWindow();
+    if (currentWindow() && currentWindow()->inherits("Graph3D")) {
+        Graph3D *g = (Graph3D *)currentWindow();
         Matrix *m = matrix(matrix_name);
         if (m && g)
             g->changeMatrix(m);
@@ -1765,32 +2163,32 @@ void ApplicationWindow::add3DMatrixPlot()
 
 void ApplicationWindow::insert3DMatrixPlot(const QString &matrix_name)
 {
-    if (d_workspace.activeSubWindow() && d_workspace.activeSubWindow()->inherits("Graph3D")) {
-        ((Graph3D *)d_workspace.activeSubWindow())->addMatrixData(matrix(matrix_name));
+    if (currentWindow() && currentWindow()->inherits("Graph3D")) {
+        ((Graph3D *)currentWindow())->addMatrixData(matrix(matrix_name));
         emit modified();
     }
 }
 
 void ApplicationWindow::insertNew3DData(const QString &colName)
 {
-    if (d_workspace.activeSubWindow() && d_workspace.activeSubWindow()->inherits("Graph3D")) {
-        ((Graph3D *)d_workspace.activeSubWindow())->insertNewData(table(colName), colName);
+    if (currentWindow() && currentWindow()->inherits("Graph3D")) {
+        ((Graph3D *)currentWindow())->insertNewData(table(colName), colName);
         emit modified();
     }
 }
 
 void ApplicationWindow::change3DData(const QString &colName)
 {
-    if (d_workspace.activeSubWindow() && d_workspace.activeSubWindow()->inherits("Graph3D")) {
-        ((Graph3D *)d_workspace.activeSubWindow())->changeDataColumn(table(colName), colName);
+    if (currentWindow() && currentWindow()->inherits("Graph3D")) {
+        ((Graph3D *)currentWindow())->changeDataColumn(table(colName), colName);
         emit modified();
     }
 }
 
 void ApplicationWindow::editSurfacePlot()
 {
-    if (d_workspace.activeSubWindow() && d_workspace.activeSubWindow()->inherits("Graph3D")) {
-        Graph3D *g = (Graph3D *)d_workspace.activeSubWindow();
+    if (currentWindow() && currentWindow()->inherits("Graph3D")) {
+        Graph3D *g = (Graph3D *)currentWindow();
 
         SurfaceDialog *sd = new SurfaceDialog(this);
         sd->setAttribute(Qt::WA_DeleteOnClose);
@@ -1892,12 +2290,10 @@ Graph3D *ApplicationWindow::dataPlot3D(Table *table, const QString &colName)
 Graph3D *ApplicationWindow::dataPlot3D(const QString &caption, const QString &formula, double xl,
                                        double xr, double yl, double yr, double zl, double zr)
 {
-    int pos = formula.indexOf("_", 0);
-    QString wCaption = formula.left(pos);
-
-    Table *w = table(wCaption);
+    Table *w = table(formula.section('(', 0, 0)); // "<table>_<x column>(X),..."
     if (!w)
         return 0;
+    int pos = w->name().length();
 
     int posX = formula.indexOf("(", pos);
     QString xCol = formula.mid(pos + 1, posX - pos - 1);
@@ -1970,12 +2366,10 @@ Graph3D *ApplicationWindow::dataPlotXYZ(Table *table, const QString &zColName, i
 Graph3D *ApplicationWindow::dataPlotXYZ(const QString &caption, const QString &formula, double xl,
                                         double xr, double yl, double yr, double zl, double zr)
 {
-    int pos = formula.indexOf("_", 0);
-    QString wCaption = formula.left(pos);
-
-    Table *w = table(wCaption);
+    Table *w = table(formula.section('(', 0, 0)); // "<table>_<x column>(X),..."
     if (!w)
         return 0;
+    int pos = w->name().length();
 
     int posX = formula.indexOf("(X)", pos);
     QString xColName = formula.mid(pos + 1, posX - pos - 1);
@@ -2036,7 +2430,7 @@ void ApplicationWindow::initPlot3D(Graph3D *plot)
     plot->setFolder(current_folder);
     connectSurfacePlot(plot);
 
-    plot->setWindowIcon(QPixmap(":/trajectory.xpm"));
+    plot->setWindowIcon(themeIcon("trajectory", ":/trajectory.xpm"));
     plot->show();
     plot->setFocus();
 
@@ -2126,7 +2520,30 @@ void ApplicationWindow::polishGraph(Graph *g, int style)
     if (style == Graph::HorizontalBars) {
         g->setAxisTitle(0, tr("Y Axis Title"));
         g->setAxisTitle(1, tr("X Axis Title"));
+        return;
     }
+    // as in Origin, the axes are named after the columns plotted (the placeholders stay when there are
+    // no data curves); a curve is called "Table1_Y"
+    QStringList ys;
+    QString xName;
+    for (int i = 0; i < g->curves(); ++i) {
+        if (auto *dc = dynamic_cast<DataCurve *>(g->curve(i))) {
+            if (xName.isEmpty())
+                xName = dc->xColumnName().mid(dc->table()->name().length() + 1);
+            const QString y = dc->title().text().mid(dc->table()->name().length() + 1);
+            if (!y.isEmpty() && !ys.contains(y))
+                ys << y;
+        }
+    }
+    // columns that still have their default name (1, 2, ...) say nothing: the placeholder stays
+    static const QRegularExpression isNumber(QRegularExpression::anchoredPattern("\\d+"));
+    if (isNumber.match(xName).hasMatch())
+        xName.clear();
+    ys = ys.filter(QRegularExpression("^(?!\\d+$).*"));
+    if (!xName.isEmpty() && style != Graph::Pie && style != Graph::Box && style != Graph::Histogram)
+        g->setXAxisTitle(xName);
+    if (!ys.isEmpty() && style != Graph::Pie && style != Graph::Box)
+        g->setYAxisTitle(ys.size() > 4 ? ys.mid(0, 4).join(", ") + ", ..." : ys.join(", "));
 }
 
 MultiLayer *ApplicationWindow::multilayerPlot(const QString &caption)
@@ -2134,7 +2551,7 @@ MultiLayer *ApplicationWindow::multilayerPlot(const QString &caption)
     MultiLayer *ml = new MultiLayer("", &d_workspace, 0);
     ml->setAttribute(Qt::WA_DeleteOnClose);
     QString label = caption;
-    initMultilayerPlot(ml, label.replace(QRegExp("_"), "-"));
+    initMultilayerPlot(ml, label.replace(QRegularExpression("_"), "-"));
     return ml;
 }
 
@@ -2155,9 +2572,17 @@ MultiLayer *ApplicationWindow::newGraph(const QString &caption)
     return ml;
 }
 
-MultiLayer *ApplicationWindow::multilayerPlot(Table *w, const QStringList &colList, int style,
+MultiLayer *ApplicationWindow::multilayerPlot(Table *w, const QStringList &columns, int style,
                                               int startRow, int endRow)
-{ // used when plotting selected columns
+{
+    // a script may give the name of a column without its table; the project file needs both
+    QStringList colList = columns;
+    for (QString &name : colList) {
+        const int col = w ? w->colIndex(name) : -1;
+        if (col >= 0)
+            name = w->colName(col);
+    }
+ // used when plotting selected columns
     QApplication::setOverrideCursor(QCursor(Qt::WaitCursor));
 
     MultiLayer *g = new MultiLayer("", &d_workspace, 0);
@@ -2185,10 +2610,10 @@ MultiLayer *ApplicationWindow::multilayerPlot(Table *w, const QStringList &colLi
 
 MultiLayer *ApplicationWindow::multilayerPlot(int c, int r, int style)
 { // used when plotting from the panel menu
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("Table"))
+    if (!currentWindow() || !currentWindow()->inherits("Table"))
         return 0;
 
-    Table *w = (Table *)d_workspace.activeSubWindow();
+    Table *w = (Table *)currentWindow();
     if (!validFor2DPlot(w, style))
         return 0;
 
@@ -2250,6 +2675,7 @@ MultiLayer *ApplicationWindow::multilayerPlot(int c, int r, int style)
         Graph *ag = (Graph *)widget;
         ag->setAutoscaleFonts(autoScaleFonts); // restore user defined fonts behaviour
         ag->setIgnoreResizeEvents(!autoResizeLayers);
+        ag->updateScale(); // the top and right axes as the other two
     }
     customMenu(g);
     emit modified();
@@ -2278,7 +2704,9 @@ MultiLayer *ApplicationWindow::multilayerPlot(const QStringList &colList)
         QString s = colList[i];
         int pos = s.indexOf(":", 0);
         QString caption = s.left(pos) + "_";
-        Table *w = (Table *)table(caption);
+        Table *w = table(caption);
+        if (!w)
+            continue;
 
         int posX = s.indexOf("(X)", pos);
         QString xColName = caption + s.mid(pos + 2, posX - pos - 2);
@@ -2328,7 +2756,7 @@ void ApplicationWindow::initBareMultilayerPlot(MultiLayer *g, const QString &nam
 
     g->setWindowTitle(label);
     g->setName(label);
-    g->setWindowIcon(QPixmap(":/graph.xpm"));
+    g->setWindowIcon(themeIcon("graph", ":/graph.xpm"));
     g->setScaleLayersOnPrint(d_scale_plots_on_print);
     g->printCropmarks(d_print_cropmarks);
 
@@ -2363,12 +2791,46 @@ void ApplicationWindow::customizeTables(const QColor &bgColor, const QColor &tex
     }
 }
 
+static QStyle *makeTableGridStyle(const QString &baseKey); // defined with the other theme helpers
+
+//! The grid of tables and matrices is hardly visible in the dark theme without a style of its own.
+static void applyGridStyle(QWidget *w, bool dark)
+{
+    QTableView *tv = w->findChild<QTableView *>();
+    if (!tv)
+        return;
+    QStyle *oldGrid = tv->findChild<QStyle *>("gridStyle");
+    tv->setStyle(nullptr); // let go of the old style before it is deleted
+    delete oldGrid;
+    if (dark) {
+        QStyle *gs = makeTableGridStyle(qApp->style()->objectName());
+        gs->setObjectName("gridStyle");
+        gs->setParent(tv);
+        tv->setStyle(gs);
+    } else if (w->inherits("Matrix")
+               && qApp->style()->objectName().compare("windows11", Qt::CaseInsensitive) == 0) {
+        // this style only tints the chosen cells a little: on the yellow of a matrix nothing was seen
+        QStyle *gs = new QProxyStyle(QStringLiteral("Fusion"));
+        gs->setObjectName("gridStyle");
+        gs->setParent(tv);
+        tv->setStyle(gs);
+    }
+}
+
 void ApplicationWindow::customTable(Table *w)
 {
     QPalette cg;
     cg.setColor(QPalette::Base, QColor(tableBkgdColor));
     cg.setColor(QPalette::Text, QColor(tableTextColor));
+    // every other row is shaded: the background with a little of the text colour, so that it
+    // works for any colours chosen in the preferences and in the dark theme
+    const QColor bg(tableBkgdColor), fg(tableTextColor);
+    cg.setColor(QPalette::AlternateBase,
+                QColor((bg.red() * 93 + fg.red() * 7) / 100, (bg.green() * 93 + fg.green() * 7) / 100,
+                       (bg.blue() * 93 + fg.blue() * 7) / 100));
     w->setPalette(cg);
+
+    applyGridStyle(w, appTheme == 1);
 
     w->setHeaderColor(tableHeaderColor);
     w->setTextFont(tableTextFont);
@@ -2385,6 +2847,11 @@ void ApplicationWindow::setPreferences(Graph *g)
             g->enableAxes(axesOn);
             g->updateSecondaryAxis(QwtPlot::xTop);
             g->updateSecondaryAxis(QwtPlot::yRight);
+            // box style: the top and right axes carry ticks only, no duplicated numbers
+            QStringList labels;
+            for (int a = 0; a < QwtPlot::axisCnt; a++)
+                labels << ((a == QwtPlot::yLeft || a == QwtPlot::xBottom) ? "1" : "0");
+            g->setEnabledTickLabels(labels);
         }
 
         QList<int> ticksList;
@@ -2410,6 +2877,45 @@ void ApplicationWindow::setPreferences(Graph *g)
     g->setAutoscaleFonts(autoScaleFonts);
     g->setIgnoreResizeEvents(!autoResizeLayers);
     g->setAntialiasing(antialiasing2DPlots);
+    g->setCanvasBackground(canvasBackgroundDef);
+
+    // default grid (Preferences > 2D Plots > Grid); can still be changed per plot
+    {
+        Grid *grid = g->plotWidget()->grid();
+        const QPen maj(gridDef.majColor, gridDef.majWidth, Qt::PenStyle(gridDef.majStyle));
+        const QPen min(gridDef.minColor, gridDef.minWidth, Qt::PenStyle(gridDef.minStyle));
+        grid->enableX(gridDef.majX);
+        grid->enableY(gridDef.majY);
+        grid->enableXMin(gridDef.minX);
+        grid->enableYMin(gridDef.minY);
+        grid->setMajPenX(maj);
+        grid->setMajPenY(maj);
+        grid->setMinPenX(min);
+        grid->setMinPenY(min);
+    }
+}
+
+QString ApplicationWindow::defaultGraphStyle() const
+{
+    QJsonArray colors;
+    for (const QColor &c : Graph::autoColors())
+        colors << c.name();
+    const bool minor = gridDef.minX || gridDef.minY, major = gridDef.majX || gridDef.majY;
+    const QJsonObject o { { "font", plotAxesFont.family() },
+                          { "title_size", plotAxesFont.pointSizeF() },
+                          { "number_size", plotNumbersFont.pointSizeF() },
+                          { "heading_size", plotTitleFont.pointSizeF() },
+                          { "line", defaultCurveLineWidth },
+                          { "symbol", defaultSymbolSize },
+                          { "colors", colors },
+                          { "lines", QJsonArray { "solid" } },
+                          { "axis_width", axesLineWidth },
+                          { "frame", canvasFrameOn ? canvasFrameWidth : 0 },
+                          { "grid", minor ? "both" : major ? "major" : "none" },
+                          { "grid_color", gridDef.majColor.name() },
+                          { "minor_color", gridDef.minColor.name() },
+                          { "canvas", canvasBackgroundDef.name() } };
+    return QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact));
 }
 
 void ApplicationWindow::newWrksheetPlot(const QString &name, const QString &label,
@@ -2437,6 +2943,10 @@ Table *ApplicationWindow::newTable(const QString &fname, const QString &sep, int
     if (w) {
         w->setName(generateUniqueName(tr("Table")));
         d_project->addChild(w->d_future_table);
+        const QString link = importSourceJson(fname, sep, lines, renameCols, stripSpaces, simplifySpaces,
+                                              convertToNumeric, numericLocale);
+        w->d_future_table->setImportSource(link);
+        Journal::record(QString("sp.import_table(%1, %2)").arg(Journal::quoted(w->name()), Journal::quoted(link)));
     }
     return w;
 }
@@ -2501,7 +3011,7 @@ Table *ApplicationWindow::newHiddenTable(const QString &name, const QString &lab
 void ApplicationWindow::initTable(Table *w)
 {
     d_workspace.addSubWindow(w);
-    w->setWindowIcon(QPixmap(":/worksheet.xpm"));
+    w->setWindowIcon(themeIcon("worksheet", ":/worksheet.xpm"));
     current_folder->addWindow(w);
     w->setFolder(current_folder);
     addListViewItem(w);
@@ -2527,14 +3037,14 @@ TableStatistics *ApplicationWindow::newTableStatistics(Table *base, int type, QL
         s->setName(caption);
 
     d_project->addChild(s->d_future_table);
-    connect(base, SIGNAL(modifiedData(Table *, const QString &)), s,
-            SLOT(update(Table *, const QString &)));
-    connect(base, SIGNAL(changedColHeader(const QString &, const QString &)), s,
-            SLOT(renameCol(const QString &, const QString &)));
-    connect(base, SIGNAL(removedCol(const QString &)), s, SLOT(removeCol(const QString &)));
-    connect(base->d_future_table, SIGNAL(aspectAboutToBeRemoved(const AbstractAspect *)), this,
-            SLOT(removeDependentTableStatistics(const AbstractAspect *)));
+    connectStatistics(base);
     return s;
+}
+
+void ApplicationWindow::connectStatistics(Table *base)
+{
+    connect(base->d_future_table, SIGNAL(aspectAboutToBeRemoved(const AbstractAspect *)), this,
+            SLOT(removeDependentTableStatistics(const AbstractAspect *)), Qt::UniqueConnection);
 }
 
 void ApplicationWindow::removeDependentTableStatistics(const AbstractAspect *aspect)
@@ -2559,6 +3069,16 @@ void ApplicationWindow::removeDependentTableStatistics(const AbstractAspect *asp
 /*
  *creates a new empty note window
  */
+//! A note named base+N+extension (script1.py): the extension makes it a Python script / Markdown
+//! note (icon, type), as the Explorer tells them by name.
+Note *ApplicationWindow::newTypedNote(const QString &base, const QString &ext)
+{
+    QString name;
+    for (int n = 1; name.isEmpty() || alreadyUsedName(name); ++n)
+        name = base + QString::number(n) + ext;
+    return newNote(name);
+}
+
 Note *ApplicationWindow::newNote(const QString &caption)
 {
     Note *m = new Note(scriptEnv, "", &d_workspace);
@@ -2577,9 +3097,22 @@ void ApplicationWindow::initNote(Note *m, const QString &caption)
         name = generateUniqueName(tr("Notes"));
 
     d_workspace.addSubWindow(m);
+    if (CodeEdit *se = qobject_cast<CodeEdit *>(m->textWidget()))
+    {
+        connect(se, &CodeEdit::ipythonRequested, this, &ApplicationWindow::sendCodeToConsole);
+        connect(se, &CodeEdit::consoleRunRequested, this, &ApplicationWindow::runNoteInConsole);
+    }
+#ifdef SCRIPTING_PYTHON
+    m->setConsoleAvailable(hasPluginHook("run_code"));
+    connect(m, &Note::chooseConsolePython, this, [this]() { runPluginHook("choose"); });
+    connect(m, &Note::stopConsoleRuns, this, [this]() { runPluginHook("stop_code"); });
+#endif
     m->setWindowTitle(name);
     m->setName(name);
-    m->setWindowIcon(QPixmap(":/note.xpm"));
+    m->setNoteName(name);
+    m->setWindowIcon(noteIcon(noteKind(name)));
+    for (QToolBar *tb : m->findChildren<QToolBar *>())
+        styleToolBar(tb, appTheme == 1); // the run bar of the note
     m->askOnCloseEvent(confirmCloseNotes);
     m->setFolder(current_folder);
 
@@ -2624,12 +3157,12 @@ Matrix *ApplicationWindow::newMatrix(const QString &caption, int r, int c)
 
 void ApplicationWindow::matrixDeterminant()
 {
-    Matrix *m = (Matrix *)d_workspace.activeSubWindow();
+    Matrix *m = qobject_cast<Matrix *>(currentWindow());
     if (!m)
         return;
 
     QDateTime dt = QDateTime::currentDateTime();
-    QString info = QLocale().toString(dt);
+    QString info = QLocale(appLanguage).toString(dt, QLocale::ShortFormat);
     info += "\n" + tr("Determinant of ") + QString(m->name()) + ":\t";
     info += "det = " + QString::number(m->determinant()) + "\n";
     info += "-------------------------------------------------------------\n";
@@ -2641,7 +3174,7 @@ void ApplicationWindow::matrixDeterminant()
 
 void ApplicationWindow::invertMatrix()
 {
-    Matrix *m = (Matrix *)d_workspace.activeSubWindow();
+    Matrix *m = qobject_cast<Matrix *>(currentWindow());
     if (!m)
         return;
 
@@ -2650,7 +3183,7 @@ void ApplicationWindow::invertMatrix()
 
 Table *ApplicationWindow::convertMatrixToTable()
 {
-    Matrix *m = (Matrix *)d_workspace.activeSubWindow();
+    auto *m = qobject_cast<Matrix *>(currentWindow());
     if (!m)
         return 0;
 
@@ -2680,9 +3213,10 @@ Table *ApplicationWindow::convertMatrixToTable()
 void ApplicationWindow::initMatrix(Matrix *m)
 {
     d_workspace.addSubWindow(m);
-    m->setWindowIcon(QPixmap(":/matrix.xpm"));
+    m->setWindowIcon(themeIcon("matrix", ":/matrix.xpm"));
     m->askOnCloseEvent(confirmCloseMatrix);
     m->setNumericFormat(d_default_numeric_format, d_decimal_digits);
+    applyGridStyle(m, appTheme == 1);
     m->setFolder(current_folder);
 
     current_folder->addWindow(m);
@@ -2701,7 +3235,7 @@ void ApplicationWindow::initMatrix(Matrix *m)
 
 Matrix *ApplicationWindow::convertTableToMatrix()
 {
-    Table *m = (Table *)d_workspace.activeSubWindow();
+    auto *m = qobject_cast<Table *>(currentWindow());
     if (!m)
         return 0;
 
@@ -2737,21 +3271,50 @@ MyWidget *ApplicationWindow::window(const QString &name)
         if (widget && widget->name() == name)
             return widget;
     }
-    return widget;
+    return nullptr; // it was the last window: a menu opened a wrong one
 }
 
 Table *ApplicationWindow::table(const QString &name)
 {
-    int pos = name.indexOf("_", 0);
-    QString caption = name.left(pos);
-
-    QList<MyWidget *> lst = windowsList();
-    foreach (MyWidget *w, lst) {
-        if (w->inherits("Table") && static_cast<Table *>(w)->name() == caption) {
-            return (Table *)w;
+    // Table names made by scripts may contain underscores, so "a_b_c" can be column "b_c" of "a" or
+    // column "c" of "a_b": the table that has such a column wins, then the longest name.
+    Table *best = nullptr;
+    bool bestHasColumn = false;
+    const QList<MyWidget *> lst = windowsList();
+    for (MyWidget *w : lst) {
+        if (!w->inherits("Table"))
+            continue;
+        auto *t = static_cast<Table *>(w);
+        const QString tableName = t->name();
+        if (name != tableName && !name.startsWith(tableName + "_"))
+            continue;
+        const bool hasColumn = name.length() > tableName.length() + 1
+                && t->column(name.mid(tableName.length() + 1));
+        if (!best || (hasColumn && !bestHasColumn)
+            || (hasColumn == bestHasColumn && tableName.length() > best->name().length())) {
+            best = t;
+            bestHasColumn = hasColumn;
         }
     }
-    return 0;
+    return best;
+}
+
+QString ApplicationWindow::tableNameOf(const QString &columnTitle)
+{
+    Table *t = table(columnTitle);
+    return t ? t->name() : columnTitle.section('_', 0, 0);
+}
+
+QString ApplicationWindow::renamedColumnTitle(const QString &columnTitle) const
+{
+    int best = -1; // renamedTables: old name, new name, old name, ...
+    for (int i = 0; i + 1 < renamedTables.size(); i += 2)
+        if (columnTitle.startsWith(renamedTables[i] + "_")
+            && (best < 0 || renamedTables[i].length() > renamedTables[best].length()))
+            best = i;
+    if (best < 0)
+        return columnTitle;
+    return renamedTables[best + 1] + columnTitle.mid(renamedTables[best].length());
 }
 
 Matrix *ApplicationWindow::matrix(const QString &name)
@@ -2771,13 +3334,78 @@ Matrix *ApplicationWindow::matrix(const QString &name)
     return 0;
 }
 
+void ApplicationWindow::updateMainTitle()
+{
+    // "SciDAVis - project.sciprj   [project folder]"; an unsaved project shows the folder of the
+    // active file instead (windows opened from different folders: it follows the active tab)
+    QString name = tr("untitled"), dir;
+    if (projectname != "untitled") {
+        const QFileInfo pi(projectname);
+        name = pi.fileName();
+        dir = pi.absolutePath();
+    }
+    if (dir.isEmpty()) {
+        // graphs have no file of their own: the folder of the last file window is kept
+        if (MyWidget *mw = qobject_cast<MyWidget *>(d_workspace.currentSubWindow())) {
+            const QString lbl = mw->windowLabel();
+            if (lbl.contains('/') || lbl.contains('\\'))
+                setProperty("lastFileDir", QFileInfo(lbl).absolutePath());
+        }
+        dir = property("lastFileDir").toString();
+    }
+    QString t = tr("SciDAVis") + " - " + name;
+    if (!dir.isEmpty())
+        t += "   [" + QDir::toNativeSeparators(dir) + "]";
+    setWindowTitle(t);
+}
+
+//! Nothing is open here (an empty folder, the last window was closed or hidden): the menus and the
+//! toolbars of the window before must not stay, their commands changed a table nobody saw.
+void ApplicationWindow::menusWithoutWindow()
+{
+    // QMdiArea has no active window also while another program is used: then a window is still shown
+    QMdiSubWindow *top = nullptr;
+    bool shown = false;
+    for (QMdiSubWindow *sw : d_workspace.subWindowList(QMdiArea::StackingOrder))
+        if (!sw->isHidden()) {
+            shown = true;
+            if (!sw->isMinimized())
+                top = sw;
+        }
+    if (shown) {
+        // a floating window was hidden and QMdiArea still calls it the active one: the next one is
+        if (top && d_workspace.activeSubWindow() && !currentWindow())
+            d_workspace.setActiveSubWindow(top);
+        return;
+    }
+    customToolBars(nullptr);
+    customMenu(nullptr);
+    if (propertyPanel)
+        propertyPanel->setPlot(nullptr);
+    updateMainTitle();
+}
+
 void ApplicationWindow::windowActivated(QMdiSubWindow *w)
 {
-    if (!w || !w->inherits("MyWidget"))
+    if (isPluginWindow(w)) {
+        markInList(w);
+        if (tabbedWindows && !w->isMaximized() && !w->isHidden())
+            w->showMaximized(); // like every other tab
         return;
+    }
+    if (!w && !d_changingFolder)
+        QTimer::singleShot(0, this, SLOT(menusWithoutWindow()));
+    if (!w || !w->inherits("MyWidget") || d_changingFolder)
+        return;
+    QTimer::singleShot(0, this, SLOT(updateMainTitle()));
+    markInList(w);
 
+    selectTabOf(w); // a tab fills the whole work area
     customToolBars((MyWidget *)w);
     customMenu((MyWidget *)w);
+    d_selection_timer->start();
+    if (propertyPanel)
+        propertyPanel->setPlot(qobject_cast<MultiLayer *>(w));
 
     Folder *f = ((MyWidget *)w)->folder();
     if (f)
@@ -2786,10 +3414,10 @@ void ApplicationWindow::windowActivated(QMdiSubWindow *w)
 
 void ApplicationWindow::addErrorBars()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    MultiLayer *plot = (MultiLayer *)d_workspace.activeSubWindow();
+    MultiLayer *plot = (MultiLayer *)currentWindow();
     if (plot->isEmpty()) {
         QMessageBox::warning(this, tr("Warning"),
                              tr("<h4>There are no plot layers available in this window.</h4>"
@@ -2828,10 +3456,10 @@ void ApplicationWindow::addErrorBars()
 void ApplicationWindow::defineErrorBars(const QString &name, int type, const QString &percent,
                                         int direction)
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     if (!g)
         return;
 
@@ -2848,35 +3476,44 @@ void ApplicationWindow::defineErrorBars(const QString &name, int type, const QSt
     if (xColName.isEmpty())
         return;
 
-    Column *errors = new Column("1", SciDAVis::ColumnMode::Numeric);
-    Column *data;
-    if (direction == QwtErrorPlotCurve::Horizontal) {
-        errors->setPlotDesignation(SciDAVis::xErr);
-        data = w->d_future_table->column(xColName);
-    } else {
-        errors->setPlotDesignation(SciDAVis::yErr);
-        data = w->d_future_table->column(name);
+    bool ok = true;
+    double fraction = 0.0;
+    if (type == 0) {
+        fraction = QLocale().toDouble(percent, &ok);
+        if (!ok)
+            fraction = QString(percent).replace(",", ".").toDouble(&ok);
+        fraction = fabs(fraction) / 100.0;
     }
+    if (!ok) {
+        QMessageBox::critical(this, tr("Error bars error"),
+                              tr("Please enter a number for the percentage!"));
+        return;
+    }
+
+    const bool horizontal = direction == QwtErrorPlotCurve::Horizontal;
+    const Column *data = w->d_future_table->column(horizontal ? xColName : name);
     if (!data)
         return;
+    Column *errors = new Column("1", SciDAVis::ColumnMode::Numeric); // the table gets it below
+    errors->setPlotDesignation(horizontal ? SciDAVis::xErr : SciDAVis::yErr);
 
-    int rows = data->rowCount();
-    if (type == 0) {
-        double fraction = percent.toDouble() / 100.0;
-        for (int i = 0; i < rows; i++)
-            errors->setValueAt(i, data->valueAt(i) * fraction);
-    } else if (type == 1) {
+    // rows without a value have no error, and they do not count for the deviation
+    const int rows = data->rowCount();
+    double dev = 0.0;
+    if (type != 0) {
+        int n = 0;
         double average = 0.0;
-        double dev = 0.0;
         for (int i = 0; i < rows; i++)
-            average += data->valueAt(i);
-        average /= rows;
-        for (int i = 0; i < rows; i++)
-            dev += pow(data->valueAt(i) - average, 2);
-        dev = sqrt(dev / rows);
-        for (int i = 0; i < rows; i++)
-            errors->setValueAt(i, dev);
+            if (!data->isInvalid(i)) {
+                const double diff = data->valueAt(i) - average;
+                average += diff / ++n;
+                dev += diff * (data->valueAt(i) - average);
+            }
+        dev = n > 1 ? sqrt(dev / (n - 1)) : 0.0;
     }
+    for (int i = 0; i < rows; i++)
+        if (!data->isInvalid(i))
+            errors->setValueAt(i, type == 0 ? fabs(data->valueAt(i)) * fraction : dev);
     w->d_future_table->addChild(errors);
     g->addErrorBars(xColName, name, w, errors->name(), direction);
 }
@@ -2893,11 +3530,11 @@ void ApplicationWindow::defineErrorBars(const QString &curveName, const QString 
     }
 
     Table *errTable = table(errColumnName);
+    if (!errTable || errTable->colIndex(errColumnName) < 0)
+        return;
     if (w->numRows() != errTable->numRows()) {
         QMessageBox::critical(this, tr("Error"),
                               tr("The selected columns have different numbers of rows!"));
-
-        addErrorBars();
         return;
     }
 
@@ -2905,14 +3542,13 @@ void ApplicationWindow::defineErrorBars(const QString &curveName, const QString 
     if (errTable->d_future_table->column(errCol)->dataType() != SciDAVis::TypeDouble) {
         QMessageBox::critical(this, tr("Error"),
                               tr("You can only define error bars for numeric columns."));
-        addErrorBars();
         return;
     }
 
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     if (!g)
         return;
 
@@ -2931,10 +3567,16 @@ void ApplicationWindow::removeCurves(const QString &name)
             foreach (QWidget *widget, lst)
                 ((Graph *)widget)->removeCurves(name);
         } else if (w->inherits("Graph3D")) {
-            if ((((Graph3D *)w)->formula()).contains(name))
-                ((Graph3D *)w)->clearData();
+            if (!((Graph3D *)w)->userFunction())
+                for (const QString &c : ((Graph3D *)w)->formula().split(","))
+                    if (c.startsWith(name + "(")) {
+                        ((Graph3D *)w)->clearData();
+                        break;
+                    }
         }
     }
+    if (lastCopiedLayer) // it can be pasted later
+        lastCopiedLayer->removeCurves(name);
     QApplication::restoreOverrideCursor();
 }
 
@@ -2951,8 +3593,12 @@ void ApplicationWindow::updateCurves(Table *t, const QString &name)
             }
         } else if (w->inherits("Graph3D")) {
             Graph3D *g = (Graph3D *)w;
-            if ((g->formula()).contains(name))
-                g->updateData(t);
+            // "T_1(X),T_2(Y),T_3(Z)": the whole name, or the column T_1 would change the plot of the table AT
+            for (const QString &column : g->formula().split(','))
+                if (column.left(column.lastIndexOf('(')) == name) {
+                    g->updateData(t);
+                    break;
+                }
         }
     }
 }
@@ -2981,12 +3627,40 @@ void ApplicationWindow::setSaveSettings(bool autoSaving, int min)
         savingTimerId = 0;
 }
 
+namespace {
+//! The graphs keep their size (and with it the fonts of the axes) while the style is changed.
+struct KeepGraphSizes
+{
+    explicit KeepGraphSizes(const QList<MyWidget *> &windows)
+    {
+        for (MyWidget *w : windows)
+            if (auto *m = qobject_cast<MultiLayer *>(w))
+                graphs.append({ m, m->holdLayers() });
+    }
+    KeepGraphSizes(const KeepGraphSizes &) = delete;
+    KeepGraphSizes &operator=(const KeepGraphSizes &) = delete;
+    ~KeepGraphSizes()
+    {
+        for (const auto &g : graphs)
+            if (g.first)
+                g.first->releaseLayers(g.second);
+    }
+    QList<QPair<QPointer<MultiLayer>, QSize>> graphs;
+};
+}
+
 void ApplicationWindow::changeAppStyle(const QString &s)
 {
     // style keys are case insensitive
     if (appStyle.toLower() == s.toLower())
         return;
 
+    if (appTheme == 1) { // dark theme always uses Fusion; just remember the choice
+        appStyle = s;
+        return;
+    }
+
+    const KeepGraphSizes keep(windowsList());
     qApp->setStyle(s);
     appStyle = qApp->style()->objectName();
 
@@ -3204,12 +3878,28 @@ void ApplicationWindow::importASCII()
 
     QLocale save_locale = QLocale();
     QLocale::setDefault(import_dialog->decimalSeparators());
+    d_refused_numbers.clear();
     importASCII(import_dialog->selectedFiles(), import_dialog->importMode(),
                 import_dialog->columnSeparator(), import_dialog->ignoredLines(),
                 import_dialog->renameColumns(), import_dialog->stripSpaces(),
                 import_dialog->simplifySpaces(), import_dialog->convertToNumeric(),
                 import_dialog->decimalSeparators());
     QLocale::setDefault(save_locale);
+    showRefusedNumbers();
+}
+
+QString ApplicationWindow::refusedNumbersText(const QStringList &numbers)
+{
+    return tr("Numbers with a comma were not read: %1, the first is %2. A comma can separate decimals or "
+              "thousands. Import the file again and choose the right \"%3\".")
+            .arg(QString::number(numbers.size()), numbers.value(0), ImportASCIIDialog::tr("Decimal Separators"));
+}
+
+void ApplicationWindow::showRefusedNumbers()
+{
+    if (!d_refused_numbers.isEmpty())
+        QMessageBox::warning(this, tr("Import"), refusedNumbersText(d_refused_numbers));
+    d_refused_numbers.clear();
 }
 
 void ApplicationWindow::importASCII(const QStringList &files, int import_mode,
@@ -3220,6 +3910,7 @@ void ApplicationWindow::importASCII(const QStringList &files, int import_mode,
 {
     if (files.isEmpty())
         return;
+    addRecentData(files);
 
     // this is very much a special case, and thus is handled completely in its own block
     if (import_mode == ImportASCIIDialog::NewTables) {
@@ -3232,6 +3923,7 @@ void ApplicationWindow::importASCII(const QStringList &files, int import_mode,
                                 local_convert_to_numeric, local_numeric_locale);
             if (!w)
                 continue;
+            d_refused_numbers << w->d_refused_numbers;
             w->setCaptionPolicy(MyWidget::Both);
             setListViewLabel(w->name(), sorted_files[i]);
             if (i == 0) {
@@ -3255,6 +3947,7 @@ void ApplicationWindow::importASCII(const QStringList &files, int import_mode,
                                 local_convert_to_numeric, local_numeric_locale, "temp");
         if (!temp)
             continue;
+        d_refused_numbers << temp->d_refused_numbers;
 
         // need to check data types of columns for append/overwrite
         if (import_mode == ImportASCIIDialog::NewRows
@@ -3262,7 +3955,7 @@ void ApplicationWindow::importASCII(const QStringList &files, int import_mode,
             if (local_convert_to_numeric) {
                 for (int col = 0; col < qMin(temp->columnCount(), table->columnCount()); col++)
                     if (table->column(col)->columnMode() != SciDAVis::ColumnMode::Numeric) {
-                        QMessageBox::critical(this, tr("ASCII Import Failed"),
+                        QMessageBox::critical(this, tr("Text import failed"),
                                               tr("Numeric data cannot be imported into non-numeric "
                                                  "column \"%1\".")
                                                       .arg(table->column(col)->name()));
@@ -3272,7 +3965,7 @@ void ApplicationWindow::importASCII(const QStringList &files, int import_mode,
             } else {
                 for (int col = 0; col < qMin(temp->columnCount(), table->columnCount()); col++)
                     if (table->column(col)->columnMode() != SciDAVis::ColumnMode::Text) {
-                        QMessageBox::critical(this, tr("ASCII Import Failed"),
+                        QMessageBox::critical(this, tr("Text import failed"),
                                               tr("Non-numeric data cannot be imported into "
                                                  "non-text column \"%1\".")
                                                       .arg(table->column(col)->name()));
@@ -3342,7 +4035,8 @@ void ApplicationWindow::importASCII(const QStringList &files, int import_mode,
 
 void ApplicationWindow::open()
 {
-    OpenProjectDialog *open_dialog = new OpenProjectDialog(this, d_extended_open_dialog);
+    const auto dialog = std::make_unique<OpenProjectDialog>(this, d_extended_open_dialog);
+    OpenProjectDialog *open_dialog = dialog.get();
     open_dialog->setDirectory(workingDir);
     auto &settings = getSettings();
     open_dialog->setCodec(settings.value("/General/Dialogs/LastUsedOriginLocale", "").toString());
@@ -3351,19 +4045,20 @@ void ApplicationWindow::open()
     workingDir = open_dialog->directory().path();
     settings.setValue("/General/Dialogs/LastUsedOriginLocale", open_dialog->codec());
 
+    if (open_dialog->selectedFiles()[0].endsWith(".ipynb", Qt::CaseInsensitive)) {
+        openNotebook(open_dialog->selectedFiles()[0]);
+        return;
+    }
+
     switch (open_dialog->openMode()) {
     case OpenProjectDialog::NewProject: {
         QString fn = open_dialog->selectedFiles()[0];
         QFileInfo fi(fn);
 
-        if (projectname != "untitled") {
-            QFileInfo fi(projectname);
-            QString pn = fi.absolutePath();
-            if (fn == pn) {
-                QMessageBox::warning(this, tr("File opening error"),
-                                     tr("The file: <b>%1</b> is the current file!").arg(fn));
-                return;
-            }
+        if (isCurrentFile(fn)) {
+            QMessageBox::warning(this, tr("File opening error"),
+                                 tr("The file: <b>%1</b> is the current file!").arg(fn));
+            return;
         }
 
         if (fn.endsWith(".sciprj", Qt::CaseInsensitive)
@@ -3394,7 +4089,7 @@ void ApplicationWindow::open()
                     || fn.endsWith(".opj", Qt::CaseInsensitive)
                     || fn.endsWith(".ogg", Qt::CaseInsensitive)
                     || fn.endsWith(".org", Qt::CaseInsensitive))
-                    this->close();
+                    closeAfter(a);
             }
         } else {
             QMessageBox::critical(this, tr("File opening error"),
@@ -3409,8 +4104,26 @@ void ApplicationWindow::open()
     }
 }
 
+Note *ApplicationWindow::openNotebook(const QString &fn)
+{
+    static const QRegularExpression bad("[^\\w.\\- ]", QRegularExpression::UseUnicodePropertiesOption);
+    const QString base = QFileInfo(fn).completeBaseName().replace(bad, "_");
+    QString name = base + ".py";
+    for (int i = 2; alreadyUsedName(name); ++i)
+        name = QString("%1_%2.py").arg(base).arg(i);
+    Note *n = newNote(name);
+    if (n->importASCII(fn).isEmpty()) {
+        n->askOnCloseEvent(false);
+        n->close();
+        return nullptr;
+    }
+    return n;
+}
+
 ApplicationWindow *ApplicationWindow::open(const QString &fn, const QStringList &scriptArgs)
 {
+    if (fn.endsWith(".ipynb", Qt::CaseInsensitive))
+        return openNotebook(fn) ? this : nullptr;
     if (fn.endsWith(".opj", Qt::CaseInsensitive) || fn.endsWith(".ogm", Qt::CaseInsensitive)
         || fn.endsWith(".ogw", Qt::CaseInsensitive) || fn.endsWith(".ogg", Qt::CaseInsensitive)
         || fn.endsWith(".org", Qt::CaseInsensitive))
@@ -3446,9 +4159,7 @@ void ApplicationWindow::openRecentProject()
     QAction *trigger = qobject_cast<QAction *>(sender());
     if (!trigger)
         return;
-    QString fn = trigger->text();
-    int pos = fn.indexOf(" ", 0);
-    fn = fn.right(fn.length() - pos - 1);
+    const QString fn = trigger->data().toString();
 
     QFile f(fn);
     if (!f.exists()) {
@@ -3462,14 +4173,10 @@ void ApplicationWindow::openRecentProject()
         return;
     }
 
-    if (projectname != "untitled") {
-        QFileInfo fi(projectname);
-        QString pn = fi.absolutePath();
-        if (fn == pn) {
-            QMessageBox::warning(this, tr("File opening error"),
-                                 tr("The file: <p><b> %1 </b><p> is the current file!").arg(fn));
-            return;
-        }
+    if (isCurrentFile(fn)) {
+        QMessageBox::warning(this, tr("File opening error"),
+                             tr("The file: <p><b> %1 </b><p> is the current file!").arg(fn));
+        return;
     }
 
     if (!fn.isEmpty()) {
@@ -3485,7 +4192,7 @@ void ApplicationWindow::openRecentProject()
                 || fn.endsWith(".opj", Qt::CaseInsensitive)
                 || fn.endsWith(".ogg", Qt::CaseInsensitive)
                 || fn.endsWith(".org", Qt::CaseInsensitive)))
-            this->close();
+            closeAfter(a);
     }
 }
 
@@ -3495,7 +4202,7 @@ QFile *ApplicationWindow::openCompressedFile(const QString &fn)
     char buf[16384];
     int len, err;
 
-    gzFile in = gzopen(QFile::encodeName(fn).constData(), "rb");
+    gzFile in = openGz(fn, "rb");
     if (!in) {
         QMessageBox::critical(this, tr("File opening error"), tr("zlib can't open %1.").arg(fn));
         return 0;
@@ -3536,6 +4243,68 @@ QFile *ApplicationWindow::openCompressedFile(const QString &fn)
     return file;
 }
 
+static void warnDamaged(QWidget *parent, const QString &fn)
+{
+    QMessageBox::warning(parent, QObject::tr("File opening error"),
+                         QObject::tr("The end of the file <b>%1</b> is missing. Only the part that is complete was opened.").arg(fn));
+}
+
+// A file that was cut (a full disk, no power): only what is complete is read, or the reading does not end.
+// Returns true when something was left out.
+static bool dropUnfinished(unique_ptr<QFile> &file)
+{
+    file->seek(qMax<qint64>(0, file->size() - 32));
+    const bool whole = file->readAll().trimmed().endsWith("</log>");
+    file->seek(0);
+    if (whole)
+        return false;
+
+    static const QList<QByteArray> parts = { "table", "matrix", "note", "TableStatistics", "multiLayer", "SurfacePlot", "log" };
+    qint64 good = 0; // the end of the last complete line outside of a part
+    QByteArray closing;
+    while (!file->atEnd()) {
+        QByteArray line = file->readLine();
+        const bool ended = line.endsWith('\n');
+        line = line.trimmed();
+        if (closing.isEmpty()) {
+            for (const QByteArray &p : parts)
+                if (line == "<" + p + ">" || (p == "TableStatistics" && line.startsWith("<TableStatistics>")))
+                    closing = "</" + p + ">";
+            if (closing.isEmpty() && ended)
+                good = file->pos();
+        } else if (line == closing) {
+            closing.clear();
+            good = file->pos();
+        }
+    }
+    file->seek(0);
+    if (good == file->size())
+        return false; // files of old versions end in other ways
+
+    unique_ptr<QTemporaryFile> part(new QTemporaryFile);
+    if (!part->open())
+        return false;
+    while (file->pos() < good) {
+        const QByteArray block = file->read(qMin<qint64>(1 << 20, good - file->pos()));
+        if (block.isEmpty())
+            break;
+        part->write(block);
+    }
+    part->seek(0);
+    file = std::move(part);
+    return true;
+}
+
+//! Tables and matrices are read by the number of their characters. Git, mail and editors can turn the line ends of
+//! a project into those of Windows; then they are read as if they were not.
+static void ignoreCarriageReturns(QFile &file)
+{
+    file.seek(0);
+    const bool windows = file.readLine().endsWith("\r\n");
+    file.seek(0);
+    file.setTextModeEnabled(windows);
+}
+
 bool ApplicationWindow::loadProject(const QString &fn)
 {
     unique_ptr<QFile> file;
@@ -3552,17 +4321,15 @@ bool ApplicationWindow::loadProject(const QString &fn)
         }
     }
 
+    const bool damaged = dropUnfinished(file);
+    ignoreCarriageReturns(*file);
     QTextStream t(file.get());
-    t.setCodec(QTextCodec::codecForName("UTF-8"));
+    t.setEncoding(QStringConverter::Utf8);
     QString s;
     QStringList list;
 
     s = t.readLine();
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
-    list = s.split(QRegExp("\\s"), Qt::SkipEmptyParts);
-#else
-    list = s.split(QRegExp("\\s"), QString::SkipEmptyParts);
-#endif
+    list = s.split(QRegularExpression("\\s"), Qt::SkipEmptyParts);
     if (list.count() < 2 || (list[0] != "SciDAVis" && list[0] != "QtiPlot")) {
         if (QFile::exists(fn + "~")) {
             int choice = QMessageBox::question(
@@ -3588,11 +4355,9 @@ bool ApplicationWindow::loadProject(const QString &fn)
         return false;
     }
 
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
     QStringList vl = list[1].split(".", Qt::SkipEmptyParts);
-#else
-    QStringList vl = list[1].split(".", QString::SkipEmptyParts);
-#endif
+    while (vl.size() < 3)
+        vl << "0";
     if (fn.endsWith(".qti", Qt::CaseInsensitive) || fn.endsWith(".qti.gz", Qt::CaseInsensitive)
         || fn.endsWith(".qti~", Qt::CaseInsensitive)
         || fn.endsWith(".qti.gz~", Qt::CaseInsensitive)) {
@@ -3605,10 +4370,10 @@ bool ApplicationWindow::loadProject(const QString &fn)
             return false;
         }
     } else
-        d_file_version = ((vl[0]).toInt() << 16) + ((vl[1]).toInt() << 8) + (vl[2]).toInt();
+        d_file_version = ((vl[0]).toInt() << 16) + (vl.value(1).toInt() << 8) + vl.value(2).toInt();
 
     projectname = fn;
-    setWindowTitle(tr("SciDAVis") + " - " + fn);
+    updateMainTitle();
 
     QFileInfo fi(fn);
     QString baseName = fi.fileName();
@@ -3617,12 +4382,8 @@ bool ApplicationWindow::loadProject(const QString &fn)
         t.readLine();
 
     s = t.readLine();
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
     list = s.split("\t", Qt::SkipEmptyParts);
-#else
-    list = s.split("\t", QString::SkipEmptyParts);
-#endif
-    if (list[0] == "<scripting-lang>") {
+    if (list.size() > 1 && list[0] == "<scripting-lang>") {
         if (!setScriptingLang(list[1], true))
             QMessageBox::warning(
                     this, tr("File opening error"),
@@ -3634,13 +4395,9 @@ bool ApplicationWindow::loadProject(const QString &fn)
                             .arg(scriptEnv->objectName()));
 
         s = t.readLine();
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
         list = s.split("\t", Qt::SkipEmptyParts);
-#else
-        list = s.split("\t", QString::SkipEmptyParts);
-#endif
     }
-    int aux = 0, widgets = list[1].toInt();
+    int aux = 0, widgets = list.value(1).toInt();
 
     QString titleBase = tr("Window") + ": ";
     QString title = titleBase + "1/" + QString::number(widgets) + "  ";
@@ -3662,6 +4419,7 @@ bool ApplicationWindow::loadProject(const QString &fn)
     item->folder()->setName(fi.baseName());
 
     // process tables and matrix information
+    QString statistics;
     while (!t.atEnd() && !progress.wasCanceled()) {
         s = t.readLine(4096); // workaround for safely reading very big lines
         list.clear();
@@ -3683,16 +4441,21 @@ bool ApplicationWindow::loadProject(const QString &fn)
             title = titleBase + QString::number(++aux) + "/" + QString::number(widgets);
             progress.setLabelText(title);
 
-            openTable(this, t);
+            openTable(this, t, statistics);
+            statistics.clear();
             progress.setValue(aux);
+        } else if (s.startsWith("<StatisticsOf>")) {
+            statistics = s;
+            if (s.size() == 4096) // the rest of a long line
+                statistics += t.readLine();
         } else if (s.left(17) == "<TableStatistics>") {
             QStringList lst;
-            while (s != "</TableStatistics>") {
+            while (s != "</TableStatistics>" && !t.atEnd()) {
                 s = t.readLine();
                 lst << s;
             }
             lst.pop_back();
-            openTableStatistics(lst);
+            d_oldStatistics.append({ current_folder, lst });
         } else if (s == "<matrix>") {
             title = titleBase + QString::number(++aux) + "/" + QString::number(widgets);
             progress.setLabelText(title);
@@ -3713,11 +4476,12 @@ bool ApplicationWindow::loadProject(const QString &fn)
             }
             Note *m = openNote(this, list);
             QStringList cont;
-            while (s != "</note>") {
+            while (s != "</note>" && !t.atEnd()) {
                 s = t.readLine();
                 cont << s;
             }
-            cont.pop_back();
+            if (!cont.isEmpty() && cont.last() == "</note>")
+                cont.pop_back();
             m->restore(cont);
             progress.setValue(aux);
         } else if (s == "</folder>") {
@@ -3735,8 +4499,11 @@ bool ApplicationWindow::loadProject(const QString &fn)
         return false;
     }
 
+    attachStatistics();
+
     // process the rest
     t.seek(0);
+    current_folder = projectFolder(); // a file that was cut inside a folder does not close it
 
     MultiLayer *plot = 0;
     while (!t.atEnd() && !progress.wasCanceled()) {
@@ -3779,7 +4546,6 @@ bool ApplicationWindow::loadProject(const QString &fn)
                 }
             }
             if (d_file_version > 83) {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
                 QStringList lst = t.readLine().split("\t", Qt::SkipEmptyParts);
                 plot->setMargins(lst[1].toInt(), lst[2].toInt(), lst[3].toInt(), lst[4].toInt());
                 lst = t.readLine().split("\t", Qt::SkipEmptyParts);
@@ -3788,16 +4554,6 @@ bool ApplicationWindow::loadProject(const QString &fn)
                 plot->setLayerCanvasSize(lst[1].toInt(), lst[2].toInt());
                 lst = t.readLine().split("\t", Qt::SkipEmptyParts);
                 plot->setAlignement(lst[1].toInt(), lst[2].toInt());
-#else
-                QStringList lst = t.readLine().split("\t", QString::SkipEmptyParts);
-                plot->setMargins(lst[1].toInt(), lst[2].toInt(), lst[3].toInt(), lst[4].toInt());
-                lst = t.readLine().split("\t", QString::SkipEmptyParts);
-                plot->setSpacing(lst[1].toInt(), lst[2].toInt());
-                lst = t.readLine().split("\t", QString::SkipEmptyParts);
-                plot->setLayerCanvasSize(lst[1].toInt(), lst[2].toInt());
-                lst = t.readLine().split("\t", QString::SkipEmptyParts);
-                plot->setAlignement(lst[1].toInt(), lst[2].toInt());
-#endif
             }
 
             while (s != "</multiLayer>") { // open layers
@@ -3856,7 +4612,7 @@ bool ApplicationWindow::loadProject(const QString &fn)
     blockSignals(false);
     renamedTables.clear();
 
-    show();
+    showPainted(isMaximized());
     executeNotes();
     savedProject();
 
@@ -3864,6 +4620,8 @@ bool ApplicationWindow::loadProject(const QString &fn)
     recentProjects.push_front(fn);
     updateRecentProjectsList();
 
+    if (damaged)
+        warnDamaged(this, fn);
     return true;
 }
 
@@ -3887,7 +4645,108 @@ void ApplicationWindow::scriptError(const QString &message, const QString &scrip
 {
     Q_UNUSED(scriptName)
     Q_UNUSED(lineNumber)
+    ArrowCursorScope arrow; // the calculation that failed is still showing its hourglass
     QMessageBox::critical(this, tr("SciDAVis") + " - " + tr("Script Error"), message);
+}
+
+bool ApplicationWindow::eventFilter(QObject *obj, QEvent *e)
+{
+    // In tabbed mode every sub-window is a full-size tab. Several places show windows with
+    // showNormal() (creation, folder switch, scripts), which would leave a floating frame with a
+    // title bar inside the tab area, so put such a window straight back to the maximized state.
+    if (obj == d_workspace.viewport() && e->type() == QEvent::ChildAdded) {
+        if (auto *sw = qobject_cast<QMdiSubWindow *>(static_cast<QChildEvent *>(e)->child()))
+            sw->installEventFilter(this);
+    } else if (tabbedWindows && !inTabFix && e->type() == QEvent::WindowStateChange) {
+        auto *sw = qobject_cast<QMdiSubWindow *>(obj);
+        if (sw && sw->mdiArea() == &d_workspace && sw->isVisible()
+            && !(qobject_cast<MyWidget *>(sw) && static_cast<MyWidget *>(sw)->isLeavingArea())
+            && !(sw->windowState() & (Qt::WindowMaximized | Qt::WindowMinimized))) {
+            inTabFix = true;
+            sw->setWindowState((sw->windowState() & ~Qt::WindowMinimized) | Qt::WindowMaximized);
+            inTabFix = false;
+        }
+    }
+    if (obj == consoleInput && e->type() == QEvent::KeyPress && !consoleHistory.isEmpty()) {
+        const int key = static_cast<QKeyEvent *>(e)->key();
+        if (key == Qt::Key_Up || key == Qt::Key_Down) {
+            consoleHistoryPos = qBound(0, consoleHistoryPos + (key == Qt::Key_Up ? -1 : 1),
+                                       int(consoleHistory.size()));
+            consoleInput->setText(consoleHistoryPos < consoleHistory.size()
+                                          ? consoleHistory[consoleHistoryPos]
+                                          : QString());
+            return true;
+        }
+    }
+    return QMainWindow::eventFilter(obj, e);
+}
+
+void ApplicationWindow::runConsoleLine()
+{
+#ifdef SCRIPTING_CONSOLE
+    const QString code = consoleInput->text().trimmed();
+    if (code.isEmpty())
+        return;
+    consoleHistory.removeAll(code);
+    consoleHistory << code;
+    consoleHistoryPos = consoleHistory.size();
+    consoleInput->clear();
+    console.moveCursor(QTextCursor::End);
+    console.insertPlainText(">>> " + code + "\n");
+
+    if (!consoleScript) {
+        // (re)created after a change of scripting language; the namespace starts empty again.
+        // Parent to `this` rather than `scriptEnv` so Script's incref() on scriptEnv cannot form a
+        // reference cycle keeping the old ScriptingEnv alive forever.
+        consoleScript = scriptEnv->newScript("", this, "<console>");
+        if (!consoleScript)
+            return;
+        consoleScript->setParent(this);
+        connect(consoleScript, SIGNAL(print(const QString &)), this,
+                SLOT(scriptPrint(const QString &)));
+        connect(consoleScript, &Script::error, this,
+                [this](const QString &msg, const QString &, int) {
+                    console.moveCursor(QTextCursor::End);
+                    console.insertPlainText(msg + "\n");
+                });
+    }
+    Script *s = consoleScript;
+    auto show = [this](const QVariant &res) {
+        if (res.isValid() && !res.isNull() && res.canConvert(QVariant::String)) {
+            const QString v = res.toString();
+            if (!v.isEmpty())
+                console.insertPlainText(v + "\n");
+        }
+    };
+    if (scriptEnv->objectName() == "Python") {
+        // Python: an expression is stored in __r__ and shown (like a REPL), anything else is
+        // executed as it is; both run in the same namespace, so names survive between lines
+        s->setEmitErrors(false);
+        s->setCode("__r__ = (" + code + "\n)");
+        const bool isExpr = s->compile(false);
+        s->setEmitErrors(true);
+        if (isExpr) {
+            if (s->exec() && s == consoleScript) { // else the command changed the language
+                s->setCode("__r__");
+                show(s->eval());
+            }
+        } else {
+            s->setCode(code);
+            s->exec();
+        }
+    } else {
+        s->setCode(code);
+        s->setEmitErrors(true);
+        if (s->compile(true))
+            show(s->eval());
+        else
+            s->exec();
+    }
+    console.moveCursor(QTextCursor::End);
+    console.ensureCursorVisible();
+    // a command may create/activate a window: keep the prompt ready for the next line
+    QTimer::singleShot(0, consoleInput, SLOT(setFocus()));
+#endif
 }
 
 void ApplicationWindow::scriptPrint(const QString &text)
@@ -3942,6 +4801,645 @@ void ApplicationWindow::showScriptingLangDialog()
     d->activateWindow();
 }
 
+//! The lines of the plugin windows in the explorer; a plugin calls it when it adds or removes a window.
+void ApplicationWindow::syncPluginItems()
+{
+    qDeleteAll(d_pluginItems.keys());
+    d_pluginItems.clear();
+    for (QMdiSubWindow *w : d_workspace.subWindowList()) {
+        if (!isPluginWindow(w))
+            continue;
+        auto *it = new QTreeWidgetItem(&lv, QTreeWidgetItem::UserType + 9);
+        it->setText(0, w->windowTitle());
+        it->setText(1, w->property("explorerType").toString());
+        it->setFlags(it->flags() & ~(Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled | Qt::ItemIsEditable));
+        d_pluginItems.insert(it, w);
+    }
+}
+
+void ApplicationWindow::noteRunOutput(int id, const QString &text)
+{
+    CodeEdit::consoleOutput(id, text);
+}
+
+void ApplicationWindow::noteRunFinished(int id, bool ok)
+{
+    CodeEdit::consoleFinished(id, ok);
+}
+
+//! A text as a Python literal: base64, so quotes and line breaks need no escaping
+static QString pythonData(const QString &text)
+{
+    return "'" + QString::fromLatin1(text.toUtf8().toBase64()) + "'";
+}
+
+void ApplicationWindow::runNoteInConsole(int id, const QString &code)
+{
+    auto fail = [id](const QString &why) {
+        CodeEdit::consoleOutput(id, why);
+        CodeEdit::consoleFinished(id, false);
+    };
+    if (!hasPluginHook("run_code")) {
+        fail(tr("The IPython console is not available: it is a plugin (Scripting > Plugins > Manage plugins)."));
+        return;
+    }
+    QString error;
+    runPluginHook("run_code", { QString::number(id), pythonData(code) }, &error);
+    if (!error.isEmpty())
+        fail(error);
+}
+
+void ApplicationWindow::sendCodeToConsole(const QString &code)
+{
+    runPluginHook("send_code", { pythonData(code) });
+}
+
+void ApplicationWindow::addPluginActions(QMenu *menu)
+{
+    if (!actionManagePlugins)
+        return;
+    // plugin entries go before this separator; loadPlugins() replaces them when plugins change
+    QAction *sep = menu->addSeparator();
+    d_pluginAnchors.erase(std::remove_if(d_pluginAnchors.begin(), d_pluginAnchors.end(),
+                                         [](const PluginAnchor &a) { return !a.menu || !a.before; }),
+                          d_pluginAnchors.end());
+    d_pluginAnchors.append({ menu, sep });
+    for (QAction *a : std::as_const(d_pluginActions))
+        if (a->property("pluginMenu").toString() == "analysis")
+            menu->insertAction(sep, a);
+}
+
+void ApplicationWindow::loadPlugins()
+{
+    if (!actionManagePlugins)
+        return;
+    actionManagePlugins->setText(tr("&Manage plugins..."));
+    actionManagePlugins->setToolTip(tr("Switch plugins on or off, install them from a zip archive, remove them"));
+    pluginsMenu->setTitle(tr("&Plugins"));
+    for (const PluginAnchor &a : std::as_const(d_pluginAnchors))
+        if (a.menu)
+            for (QAction *act : std::as_const(d_pluginActions))
+                a.menu->removeAction(act);
+    // the actions of the plugins that stay are kept, with their marks and places
+    QHash<QString, QAction *> before;
+    for (QAction *a : std::as_const(d_pluginActions))
+        before.insert(a->objectName(), a);
+    d_pluginActions.clear();
+
+    const QStringList disabled = getSettings().value("/Plugins/Disabled").toStringList();
+    const QString lang = appLanguage.isEmpty() ? QString("en") : appLanguage.section('_', 0, 0);
+    QList<PluginInfo> plugins = PluginManager::scan(lang, disabled);
+    std::stable_sort(plugins.begin(), plugins.end(),
+                     [](const PluginInfo &a, const PluginInfo &b) { return a.order < b.order; });
+    plugins.removeIf([](const PluginInfo &p) { return !p.enabled || !p.compatible; });
+    QHash<QString, QMenu *> menusBefore = d_pluginMenus;
+    for (const PluginInfo &old : std::as_const(d_plugins))
+        if (std::none_of(plugins.cbegin(), plugins.cend(), [&old](const PluginInfo &p) { return p.id == old.id; }))
+            callPluginHook(old, "unload");
+    d_plugins = plugins;
+    d_pluginMenus.clear();
+    for (const PluginInfo &p : std::as_const(plugins)) {
+        QMenu *menu = nullptr;
+        if (!p.submenu.isEmpty()) {
+            menu = menusBefore.take(p.id);
+            if (!menu) {
+                menu = new QMenu(this);
+                menu->setToolTipsVisible(true);
+                for (QObject *o : pluginsMenu->menuAction()->associatedObjects())
+                    if (auto *m = qobject_cast<QMenu *>(o)) // Scripting, if the menus are already there
+                        m->insertMenu(pluginsMenu->menuAction(), menu);
+            }
+            d_pluginMenus.insert(p.id, menu);
+            menu->setTitle(p.submenu);
+            menu->setToolTip(p.submenuTip);
+            menu->clear();
+        }
+        for (const PluginActionInfo &ai : p.actions) {
+            const QString name = "plugin_" + p.id + "_" + ai.id, id = p.id;
+            QAction *a = before.take(name);
+            if (!a) {
+                a = new QAction(this);
+                a->setObjectName(name);
+                connect(a, &QAction::triggered, this,
+                        [this, id, a]() { runPlugin(id, a->property("pluginCall").toString()); });
+            }
+            a->setText(ai.text);
+            a->setProperty("pluginCall", ai.call);
+            a->setCheckable(ai.checkable);
+            a->setProperty("pluginToolBar", ai.toolBar);
+            if (!ai.icon.isEmpty()) {
+                a->setIcon(themeIcon(QFile::exists(p.dir + "/" + ai.icon) ? p.dir + "/" + ai.icon : ai.icon));
+                a->setIconVisibleInMenu(false);
+            }
+            a->setToolTip(ai.toolTip.isEmpty() ? p.description : ai.toolTip);
+            a->setStatusTip(a->toolTip());
+            a->setProperty("pluginMenu", ai.menu);
+            if (menu && ai.menu == "submenu") {
+                if (ai.separator)
+                    menu->addSeparator();
+                menu->addAction(a);
+            }
+            if (!ai.shortcut.isEmpty())
+                a->setShortcut(QKeySequence(ai.shortcut));
+            d_pluginActions << a;
+            if (!ai.shortcut.isEmpty())
+                addAction(a); // the shortcut works whatever menu is shown
+        }
+    }
+    for (const PluginAnchor &a : std::as_const(d_pluginAnchors))
+        if (a.menu && a.before)
+            for (QAction *act : std::as_const(d_pluginActions))
+                if (act->property("pluginMenu").toString() == "analysis")
+                    a.menu->insertAction(a.before, act);
+    qDeleteAll(before);
+    qDeleteAll(menusBefore);
+    placePluginActions();
+    fillPluginsMenu();
+    for (MyWidget *w : windowsList())
+        if (Note *n = qobject_cast<Note *>(w))
+            n->setConsoleAvailable(hasPluginHook("run_code"));
+}
+
+//! The View menu ("view"), the Graph menu ("graph") and the toolbar ("toolbar"), where plugins can have entries at the end
+void ApplicationWindow::addPluginPlace(QWidget *place, const QString &kind)
+{
+    place->setProperty("pluginPlace", kind);
+    d_pluginPlaces.append(place);
+    placePluginActions();
+}
+
+void ApplicationWindow::placePluginActions()
+{
+    for (const QPointer<QWidget> &place : std::as_const(d_pluginPlaces)) {
+        if (!place)
+            continue;
+        const QString kind = place->property("pluginPlace").toString();
+        const bool bar = kind == "toolbar";
+        for (QAction *a : std::as_const(d_pluginActions))
+            if ((bar ? a->property("pluginToolBar").toBool() : a->property("pluginMenu").toString() == kind)
+                && !place->actions().contains(a))
+                place->addAction(a);
+    }
+}
+
+bool ApplicationWindow::hasPluginHook(const QString &hook) const
+{
+    return std::any_of(d_plugins.cbegin(), d_plugins.cend(),
+                       [&hook](const PluginInfo &p) { return p.hooks.contains(hook); });
+}
+
+static QString pythonQuoted(QString v)
+{
+    return "'" + v.replace("\\", "\\\\").replace("'", "\\'") + "'";
+}
+
+//! An event of the program for a plugin that is in use. A plugin that was not used yet is not loaded for it.
+QString ApplicationWindow::callPluginHook(const PluginInfo &p, const QString &hook)
+{
+    if (!p.hooks.contains(hook) || !scriptEnv || scriptEnv->objectName() != "Python")
+        return QString();
+    const std::unique_ptr<Script> s(
+            scriptEnv->newScript(QStringLiteral("__import__('scidavisPlugins').hook(%1, %2, owner='%3')")
+                                         .arg(pythonQuoted(p.id), pythonQuoted(p.hooks.value(hook)),
+                                              property("windowId").toString()),
+                                 this, "<plugin>"));
+    if (!s)
+        return QString();
+    s->setEmitErrors(false);
+    return s->eval().toString();
+}
+
+//! The event for all plugins; false if one of them answered "cancel"
+bool ApplicationWindow::pluginEvent(const QString &hook)
+{
+    const QList<PluginInfo> plugins = d_plugins; // a dialog of a plugin may let the list change
+    for (const PluginInfo &p : plugins)
+        if (callPluginHook(p, hook) == "cancel")
+            return false;
+    return true;
+}
+
+//! Loads the first plugin that offers this and runs it; args are Python literals. An error is put into
+//! error or shown.
+void ApplicationWindow::runPluginHook(const QString &hook, const QStringList &args, QString *error)
+{
+    for (const PluginInfo &p : std::as_const(d_plugins))
+        if (p.hooks.contains(hook)) {
+            runPluginCode(p.id, p.hooks.value(hook), args, error);
+            return;
+        }
+}
+
+void ApplicationWindow::runPluginCode(const QString &id, const QString &call, const QStringList &args, QString *error)
+{
+    QStringList all { pythonQuoted(id), pythonQuoted(call) };
+    all << args << "owner='" + property("windowId").toString() + "'";
+    runPythonCode("__import__('scidavisPlugins').run(" + all.join(", ") + ")\n", tr("Plugins"), error);
+}
+
+void ApplicationWindow::fillPluginsMenu()
+{
+    if (!pluginsMenu)
+        return;
+    pluginsMenu->clear();
+    for (QAction *a : std::as_const(d_pluginActions))
+        if (a->property("pluginMenu").toString() == "plugins")
+            pluginsMenu->addAction(a);
+    if (!pluginsMenu->isEmpty())
+        pluginsMenu->addSeparator();
+    pluginsMenu->addAction(actionManagePlugins);
+}
+
+void ApplicationWindow::showPluginDialog()
+{
+    const QString lang = appLanguage.isEmpty() ? QString("en") : appLanguage.section('_', 0, 0);
+    PluginDialog dlg(lang, getSettings().value("/Plugins/Disabled").toStringList(), this);
+    connect(&dlg, &PluginDialog::pluginsChanged, this, [this, &dlg]() {
+        getSettings().setValue("/Plugins/Disabled", dlg.disabled());
+        loadPlugins();
+    });
+    dlg.exec();
+}
+
+void ApplicationWindow::runPlugin(const QString &id, const QString &call)
+{
+    runPluginCode(id, call);
+}
+
+void ApplicationWindow::createExtras()
+{
+    actionCommandPalette = new QAction(this);
+    actionCommandPalette->setShortcut(QKeySequence("Ctrl+Shift+P"));
+    connect(actionCommandPalette, &QAction::triggered, this, &ApplicationWindow::showCommandPalette);
+    actionCommandPalette->setVisible(commandPaletteEnabled());
+    actionCommandPalette->setEnabled(commandPaletteEnabled());
+    actionStartPage = new QAction(this);
+    connect(actionStartPage, &QAction::triggered, this, &ApplicationWindow::showStartPage);
+    actionPropertyPanel = new QAction(this);
+    actionPropertyPanel->setCheckable(true);
+    connect(actionPropertyPanel, &QAction::triggered, this, &ApplicationWindow::showPropertyPanel);
+    actionReloadFile = new QAction(this);
+    connect(actionReloadFile, &QAction::triggered, this, &ApplicationWindow::reloadFromFile);
+    actionJournal = new QAction(this);
+    actionJournal->setCheckable(true);
+    connect(actionJournal, &QAction::triggered, this, &ApplicationWindow::setJournalEnabled);
+    connect(&Journal::instance(), &Journal::step, this, &ApplicationWindow::appendToJournal);
+    d_selection_timer = new QTimer(this);
+    d_selection_timer->setSingleShot(true);
+    d_selection_timer->setInterval(80);
+    connect(d_selection_timer, &QTimer::timeout, this, &ApplicationWindow::showSelectionStatistics);
+    translateExtras();
+    if (getSettings().value("/General/PropertyPanel", false).toBool())
+        QTimer::singleShot(0, this, [this]() { showPropertyPanel(true); });
+}
+
+void ApplicationWindow::translateExtras()
+{
+    actionCommandPalette->setText(tr("&Find a command..."));
+    actionStartPage->setText(tr("&Start page"));
+    actionPropertyPanel->setText(tr("Graph &properties panel"));
+    actionReloadFile->setText(tr("&Reload from the source file"));
+    actionReloadFile->setToolTip(
+            tr("Read the imported file again; columns with formulas are recalculated, graphs are updated"));
+    actionJournal->setText(tr("&Record steps to a journal"));
+    actionJournal->setToolTip(tr("Imports, column formulas and fits are written as Python code to the note "
+                                 "\"Journal\"; run the note to repeat them"));
+    if (propertyDock)
+        propertyDock->setWindowTitle(tr("Graph properties"));
+}
+
+bool ApplicationWindow::commandPaletteEnabled()
+{
+    return getSettings().value("/General/CommandPalette", true).toBool();
+}
+
+void ApplicationWindow::setCommandPaletteEnabled(bool on)
+{
+    getSettings().setValue("/General/CommandPalette", on);
+    actionCommandPalette->setVisible(on);
+    actionCommandPalette->setEnabled(on);
+}
+
+void ApplicationWindow::showCommandPalette()
+{
+    if (!commandPaletteEnabled())
+        return;
+    CommandPalette dlg(menuBar(), getSettings().value("/General/RecentCommands").toStringList(), this);
+    if (dlg.exec() == QDialog::Accepted && dlg.chosen()) {
+        getSettings().setValue("/General/RecentCommands", dlg.recent());
+        dlg.chosen()->trigger();
+    }
+}
+
+void ApplicationWindow::showStartPageAtStart()
+{
+    const bool last = reopenLastProject && !recentProjects.isEmpty() && QFile::exists(recentProjects.first());
+    if (!last && getSettings().value("/General/StartPage", true).toBool())
+        showStartPage();
+}
+
+void ApplicationWindow::showStartPage()
+{
+    QStringList examples;
+    const QDir dir(qApp->applicationDirPath() + "/examples");
+    for (const QFileInfo &f : dir.entryInfoList({ "*.py", "*.sciprj", "*.sciprj.gz" }, QDir::Files, QDir::Name))
+        examples << f.absoluteFilePath();
+    auto *page = new WelcomePage(recentProjects, examples, getSettings().value("/General/StartPage", true).toBool(),
+                               this);
+    if (auto *b = page->findChild<QWidget *>("start_palette"))
+        b->setVisible(commandPaletteEnabled());
+    connect(page, &WelcomePage::showAtStartChanged, this,
+            [](bool on) { getSettings().setValue("/General/StartPage", on); });
+    connect(page, &WelcomePage::openFile, this, [this](const QString &file) {
+        if (file.endsWith(".py", Qt::CaseInsensitive)) {
+            if (Note *n = newNote(QFileInfo(file).completeBaseName()))
+                n->importASCII(file);
+        } else {
+            // as File > Open: the project gets a window of its own and this one goes, or it would stay
+            // under the new one
+            saveSettings(); // the recent projects must be saved
+            ApplicationWindow *a = open(file);
+            if (a && a != this)
+                closeAfter(a);
+        }
+    });
+    connect(page, &WelcomePage::command, this, [this](const QString &id) {
+        if (id == "open")
+            actionOpen->trigger();
+        else if (id == "import")
+            actionLoad->trigger();
+        else if (id == "function")
+            actionNewFunctionPlot->trigger();
+        else if (id == "palette")
+            showCommandPalette();
+    });
+    page->show();
+}
+
+void ApplicationWindow::showPropertyPanel(bool on)
+{
+    if (on && !propertyDock) {
+        propertyDock = new QDockWidget(tr("Graph properties"), this);
+        propertyDock->setObjectName("propertyDock"); // needed for QMainWindow::restoreState()
+        propertyPanel = new PlotPropertyPanel(propertyDock);
+        propertyDock->setWidget(propertyPanel);
+        if (!restoreDockWidget(propertyDock)) // the layout was restored before this dock existed
+            addDockWidget(Qt::RightDockWidgetArea, propertyDock);
+        connect(propertyPanel, &PlotPropertyPanel::allPropertiesRequested, actionShowPlotDialog, &QAction::trigger);
+        connect(propertyDock->toggleViewAction(), &QAction::toggled, actionPropertyPanel, &QAction::setChecked);
+        propertyPanel->setPlot(qobject_cast<MultiLayer *>(currentWindow()));
+    }
+    if (propertyDock)
+        propertyDock->setVisible(on);
+    actionPropertyPanel->setChecked(on);
+    getSettings().setValue("/General/PropertyPanel", on);
+}
+
+void ApplicationWindow::showSelectionStatistics()
+{
+    auto *t = qobject_cast<Table *>(currentWindow());
+    QItemSelection sel;
+    if (t)
+        for (QTableView *v : t->findChildren<QTableView *>())
+            if (v->selectionModel())
+                sel.append(v->selectionModel()->selection());
+    qint64 n = 0;
+    double sum = 0, mean = 0, m2 = 0, lo = 0, hi = 0;
+    for (const QItemSelectionRange &r : std::as_const(sel)) {
+        for (int c = r.left(); c <= r.right() && c < t->columnCount(); ++c) {
+            const Column *col = t->column(c);
+            if (!col || col->columnMode() != SciDAVis::ColumnMode::Numeric)
+                continue;
+            for (int i = r.top(); i <= r.bottom() && i < col->rowCount(); ++i) {
+                if (col->isInvalid(i))
+                    continue;
+                const double v = col->valueAt(i);
+                if (!std::isfinite(v))
+                    continue;
+                ++n;
+                sum += v;
+                const double d = v - mean; // Welford: no loss of digits for large offsets
+                mean += d / n;
+                m2 += d * (v - mean);
+                lo = n == 1 ? v : qMin(lo, v);
+                hi = n == 1 ? v : qMax(hi, v);
+            }
+        }
+    }
+    d_selection_info->setVisible(n > 1);
+    if (n < 2)
+        return;
+    auto num = [](double v) { return QString::number(v, 'g', 8); };
+    d_selection_info->setText(tr("n = %1   sum = %2   mean = %3   sd = %4   min = %5   max = %6")
+                                      .arg(QString::number(n), num(sum), num(mean), num(std::sqrt(m2 / (n - 1))),
+                                           num(lo), num(hi)));
+}
+
+QString ApplicationWindow::importSourceJson(const QString &file, const QString &sep, int lines, bool rename,
+                                            bool strip, bool simplify, bool numeric, const QLocale &locale)
+{
+    QJsonObject o { { "file", QFileInfo(file).absoluteFilePath() },
+                    { "separator", sep },
+                    { "skip", lines },
+                    { "header", rename },
+                    { "strip", strip },
+                    { "simplify", simplify },
+                    { "numeric", numeric },
+                    { "locale", locale.name() },
+                    { "locale_options", int(locale.numberOptions().toInt()) } };
+    return QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact));
+}
+
+static Table *tableFromSource(ScriptingEnv *env, const QJsonObject &o, const QString &file, const QString &name)
+{
+    QLocale loc(o.value("locale").toString("C"));
+    loc.setNumberOptions(QLocale::NumberOptions::fromInt(o.value("locale_options").toInt()));
+    return new Table(env, file, o.value("separator").toString("\t"), o.value("skip").toInt(),
+                     o.value("header").toBool(), o.value("strip").toBool(), o.value("simplify").toBool(),
+                     o.value("numeric").toBool(true), loc, name);
+}
+
+void ApplicationWindow::importLinked(const QString &name, const QString &json)
+{
+    const QJsonObject o = QJsonDocument::fromJson(json.toUtf8()).object();
+    const QString file = o.value("file").toString();
+    if (!QFile::exists(file)) {
+        showCalcError(this, tr("Import"), tr("The file %1 does not exist.").arg(QDir::toNativeSeparators(file)));
+        return;
+    }
+    QLocale loc(o.value("locale").toString("C"));
+    loc.setNumberOptions(QLocale::NumberOptions::fromInt(o.value("locale_options").toInt()));
+    const bool journal = Journal::instance().enabled;
+    Journal::instance().enabled = false; // the step is recorded below, with the final name
+    Table *t = newTable(file, o.value("separator").toString("\t"), o.value("skip").toInt(),
+                        o.value("header").toBool(), o.value("strip").toBool(), o.value("simplify").toBool(),
+                        o.value("numeric").toBool(true), loc);
+    if (t && !name.isEmpty())
+        t->setName(generateUniqueName(name, false));
+    Journal::instance().enabled = journal;
+    if (t)
+        Journal::record(QString("sp.import_table(%1, %2)").arg(Journal::quoted(t->name()), Journal::quoted(json)));
+    if (t && !t->d_refused_numbers.isEmpty())
+        showCalcError(this, tr("Import"), refusedNumbersText(t->d_refused_numbers));
+}
+
+void ApplicationWindow::reloadFromFile()
+{
+    auto *t = qobject_cast<Table *>(currentWindow());
+    if (!t)
+        return;
+    QString error;
+    if (!reloadTable(t, &error))
+        showCalcError(this, tr("Reload from the source file"), error);
+}
+
+bool ApplicationWindow::reloadTable(Table *t, QString *error)
+{
+    const QJsonObject o = QJsonDocument::fromJson(t->d_future_table->importSource().toUtf8()).object();
+    QString file = o.value("file").toString();
+    if (!QFile::exists(file)) // the project was moved together with its data
+        file = QFileInfo(projectname).absolutePath() + "/" + QFileInfo(file).fileName();
+    if (o.isEmpty() || !QFile::exists(file)) {
+        *error = tr("The file %1 does not exist.").arg(QDir::toNativeSeparators(o.value("file").toString()));
+        return false;
+    }
+    std::unique_ptr<Table> temp(tableFromSource(scriptEnv, o, file, "temp"));
+    if (!temp->columnCount() || !temp->rowCount()) {
+        *error = tr("No data was read from %1; the table is not changed.").arg(QDir::toNativeSeparators(file));
+        return false;
+    }
+    if (!temp->d_refused_numbers.isEmpty()) { // the numbers that are in the table would be lost
+        *error = refusedNumbersText(temp->d_refused_numbers);
+        return false;
+    }
+    const int oldRows = t->rowCount(), rows = temp->rowCount();
+    QList<int> calculated, data;
+    for (int c = 0; c < t->columnCount(); ++c)
+        (t->column(c)->formulaIntervals().isEmpty() ? data : calculated) << c;
+    if (data.size() < temp->columnCount()) {
+        *error = tr("The file has %1 columns, but the table has only %2 without formulas; the table is not changed.")
+                         .arg(temp->columnCount())
+                         .arg(data.size());
+        return false;
+    }
+    t->d_future_table->beginMacro(tr("%1: reload from file").arg(t->name()));
+    if (rows != oldRows)
+        t->setNumRows(rows);
+    for (int i = 0; i < temp->columnCount(); ++i) {
+        Column *dst = t->column(data[i]);
+        if (dst->columnMode() != temp->column(i)->columnMode())
+            dst->setColumnMode(temp->column(i)->columnMode());
+        dst->copy(temp->column(i));
+    }
+    for (int c : std::as_const(calculated)) {
+        Column *col = t->column(c);
+        const QList<Interval<int>> iv = col->formulaIntervals();
+        // a formula of the whole column also covers the new rows
+        if (iv.size() == 1 && iv[0].start() == 0 && iv[0].end() >= qMin(oldRows, rows) - 1) {
+            const QString f = col->formula(0);
+            if (col->rowCount() < rows)
+                col->insertRows(col->rowCount(), rows - col->rowCount());
+            col->setFormula(Interval<int>(0, rows - 1), f);
+        }
+        t->recalculate(c, false);
+    }
+    t->d_future_table->endMacro();
+    for (int c = 0; c < t->columnCount(); ++c)
+        updateCurves(t, t->colName(c));
+    modifiedProject(t);
+    Journal::record(QString("sp.reload_table(%1)").arg(Journal::quoted(t->name())));
+    return true;
+}
+
+void ApplicationWindow::reloadTableByName(const QString &table)
+{
+    Table *t = projectFolder()->table(table, true);
+    QString error = tr("There is no table %1.").arg(table);
+    if (!t || !reloadTable(t, &error))
+        showCalcError(this, tr("Reload from the source file"), error);
+}
+
+void ApplicationWindow::applyColumnFormula(const QString &table, const QString &column, const QString &formula,
+                                           const QString &language)
+{
+    Table *t = projectFolder()->table(table, true);
+    const int col = t ? t->colNames().indexOf(column) : -1;
+    if (col < 0) {
+        showCalcError(this, tr("Formula"), tr("There is no column %1 in table %2.").arg(column, table));
+        return;
+    }
+    t->column(col)->setFormula(Interval<int>(0, t->rowCount() - 1), formula);
+    if (language == scriptEnv->objectName()) {
+        t->recalculate(col, false);
+        return;
+    }
+    // the table calculates with its own scripting environment; the program stays with the current one
+    ScriptingEnv *env = ScriptingLangManager::newEnv(language.toStdString(), this);
+    if (!env)
+        return;
+    connect(env, SIGNAL(error(const QString &, const QString &, int)), this,
+            SLOT(scriptError(const QString &, const QString &, int)));
+    if (!env->initialize()) {
+        delete env;
+        return;
+    }
+    ScriptingChangeEvent use(env), back(scriptEnv);
+    t->scriptingChangeEvent(&use);
+    t->recalculate(col, false);
+    t->scriptingChangeEvent(&back);
+}
+
+void ApplicationWindow::setJournalEnabled(bool on)
+{
+    Journal::instance().enabled = on;
+    actionJournal->setChecked(on);
+}
+
+void ApplicationWindow::appendToJournal(const QString &code)
+{
+    // Journal is shared by all main windows; the step belongs to the active one
+    if (!isActiveWindow() && QApplication::activeWindow() && qobject_cast<ApplicationWindow *>(QApplication::activeWindow()))
+        return;
+    Note *journal = nullptr;
+    for (MyWidget *w : windowsList())
+        if (w->name() == "Journal")
+            journal = qobject_cast<Note *>(w);
+    if (!journal) {
+        QPointer<MyWidget> before = qobject_cast<MyWidget *>(currentWindow());
+        journal = newNote("Journal");
+        if (!journal)
+            return;
+        journal->setText("# Steps recorded by SciDAVis: run this note (Python) in a new project to repeat them\n"
+                         "import scidavisPlugins as sp\n");
+        if (before)
+            activateSubWindow(before);
+    }
+    journal->setText(journal->text() + code + "\n");
+}
+
+void ApplicationWindow::runPythonCode(const QString &body, const QString &title, QString *error)
+{
+    if (scriptEnv->objectName() != "Python" && !setScriptingLang("Python")) {
+        const QString why = tr("Scripting language \"%1\" failed to initialize.").arg("Python");
+        if (error)
+            *error = why;
+        else
+            QMessageBox::critical(this, title, why);
+        return;
+    }
+    const std::unique_ptr<Script> s(scriptEnv->newScript(body, this, "<tools>"));
+    if (!s)
+        return;
+    s->setEmitErrors(true);
+    connect(s.get(), &Script::error, this, [this, title, error](const QString &msg, const QString &, int) {
+        if (error)
+            *error = msg;
+        else
+            QMessageBox::critical(this, title, msg);
+    });
+    s->exec();
+}
+
 void ApplicationWindow::restartScriptingEnv()
 {
     if (setScriptingLang(scriptEnv->objectName(), true))
@@ -3973,27 +5471,19 @@ void ApplicationWindow::openTemplate()
             }
             QFile f(fn);
             QTextStream t(&f);
-            t.setCodec(QTextCodec::codecForName("UTF-8"));
+            t.setEncoding(QStringConverter::Utf8);
             f.open(QIODevice::ReadOnly);
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
-            QStringList l = t.readLine().split(QRegExp("\\s"), Qt::SkipEmptyParts);
-#else
-            QStringList l = t.readLine().split(QRegExp("\\s"), QString::SkipEmptyParts);
-#endif
-            QString fileType = l[0];
-            if ((fileType != "SciDAVis") && (fileType != "QtiPlot")) {
+            QStringList l = t.readLine().split(QRegularExpression("\\s"), Qt::SkipEmptyParts);
+            QString fileType = l.value(0);
+            if (l.size() < 2 || (fileType != "SciDAVis" && fileType != "QtiPlot")) {
                 QMessageBox::critical(
                         this, tr("File opening error"),
                         tr("The file: <b> %1 </b> was not created using SciDAVis!").arg(fn));
                 return;
             }
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
             QStringList vl = l[1].split(".", Qt::SkipEmptyParts);
-#else
-            QStringList vl = l[1].split(".", QString::SkipEmptyParts);
-#endif
             if (fileType == "QtiPlot") {
-                d_file_version = 100 * (vl[0]).toInt() + 10 * (vl[1]).toInt() + (vl[2]).toInt();
+                d_file_version = 100 * vl.value(0).toInt() + 10 * vl.value(1).toInt() + vl.value(2).toInt();
                 if (d_file_version > 90) {
                     QMessageBox::critical(this, tr("File opening error"),
                                           tr("SciDAVis does not support QtiPlot template files "
@@ -4002,7 +5492,7 @@ void ApplicationWindow::openTemplate()
                     return;
                 }
             } else
-                d_file_version = ((vl[0]).toInt() << 16) + ((vl[1]).toInt() << 8) + (vl[2]).toInt();
+                d_file_version = ((vl[0]).toInt() << 16) + (vl.value(1).toInt() << 8) + vl.value(2).toInt();
 
             QApplication::setOverrideCursor(QCursor(Qt::WaitCursor));
 
@@ -4029,13 +5519,12 @@ void ApplicationWindow::openTemplate()
                     w = new MultiLayer("", &d_workspace, 0);
                     w->setAttribute(Qt::WA_DeleteOnClose);
                     QString label = generateUniqueName(tr("Graph"));
-                    initBareMultilayerPlot((MultiLayer *)w, label.replace(QRegExp("_"), "-"));
+                    initBareMultilayerPlot((MultiLayer *)w, label.replace(QRegularExpression("_"), "-"));
                     if (w) {
                         ((MultiLayer *)w)->setCols(cols);
                         ((MultiLayer *)w)->setRows(rows);
                         restoreWindowGeometry(this, w, geometry);
                         if (d_file_version > 83) {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
                             QStringList lst = t.readLine().split("\t", Qt::SkipEmptyParts);
                             ((MultiLayer *)w)
                                     ->setMargins(lst[1].toInt(), lst[2].toInt(), lst[3].toInt(),
@@ -4046,24 +5535,12 @@ void ApplicationWindow::openTemplate()
                             ((MultiLayer *)w)->setLayerCanvasSize(lst[1].toInt(), lst[2].toInt());
                             lst = t.readLine().split("\t", Qt::SkipEmptyParts);
                             ((MultiLayer *)w)->setAlignement(lst[1].toInt(), lst[2].toInt());
-#else
-                            QStringList lst = t.readLine().split("\t", QString::SkipEmptyParts);
-                            ((MultiLayer *)w)
-                                    ->setMargins(lst[1].toInt(), lst[2].toInt(), lst[3].toInt(),
-                                                 lst[4].toInt());
-                            lst = t.readLine().split("\t", QString::SkipEmptyParts);
-                            ((MultiLayer *)w)->setSpacing(lst[1].toInt(), lst[2].toInt());
-                            lst = t.readLine().split("\t", QString::SkipEmptyParts);
-                            ((MultiLayer *)w)->setLayerCanvasSize(lst[1].toInt(), lst[2].toInt());
-                            lst = t.readLine().split("\t", QString::SkipEmptyParts);
-                            ((MultiLayer *)w)->setAlignement(lst[1].toInt(), lst[2].toInt());
-#endif
                         }
                         while (!t.atEnd()) { // open layers
                             QString s = t.readLine();
                             if (s.left(7) == "<graph>") {
                                 QStringList lst;
-                                while (s != "</graph>") {
+                                while (s != "</graph>" && !t.atEnd()) {
                                     s = t.readLine();
                                     lst << s;
                                 }
@@ -4088,6 +5565,15 @@ void ApplicationWindow::openTemplate()
 
             f.close();
             if (w) {
+                // the graph gets its size only now, when it is shown: the fonts of the template stay
+                if (auto *ml = qobject_cast<MultiLayer *>(w)) {
+                    for (QWidget *g : ml->graphPtrs())
+                        ((Graph *)g)->setAutoscaleFonts(false);
+                    QTimer::singleShot(0, ml, [this, ml]() {
+                        for (QWidget *g : ml->graphPtrs())
+                            ((Graph *)g)->setAutoscaleFonts(autoScaleFonts);
+                    });
+                }
                 switch (w->status()) {
                 case MyWidget::Maximized:
                     w->setMaximized();
@@ -4129,34 +5615,38 @@ void ApplicationWindow::readSettings()
             (ShowWindowsPolicy)settings.value("/ShowWindowsPolicy", ApplicationWindow::ActiveFolder)
                     .toInt();
 
+    reopenLastProject = settings.value("/ReopenLastProject", false).toBool();
     recentProjects = settings.value("/RecentProjects").toStringList();
+    recentDataFiles = settings.value("/RecentDataFiles").toStringList();
     // Follows an ugly hack added by Ion in order to fix Qt4 porting issues
     //(only needed on Windows due to a Qt bug?)
 #ifdef Q_OS_WIN
     if (!recentProjects.isEmpty() && recentProjects[0].contains("^e"))
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
         recentProjects = recentProjects[0].split("^e", Qt::SkipEmptyParts);
-#else
-        recentProjects = recentProjects[0].split("^e", QString::SkipEmptyParts);
-#endif
     else if (recentProjects.count() == 1) {
         QString s = recentProjects[0];
-        if (s.remove(QRegExp("\\s")).isEmpty())
+        if (s.remove(QRegularExpression("\\s")).isEmpty())
             recentProjects = QStringList();
     }
 #endif
 
     updateRecentProjectsList();
+    updateRecentDataList();
 
     changeAppStyle(settings.value("/Style", appStyle).toString());
+    appTheme = settings.value("/Theme", 0).toInt();
+    tabbedWindows = settings.value("/TabbedWindows", true).toBool();
+    fixedWidthTabs = settings.value("/FixedWidthTabs", true).toBool();
+    tabsOnTop = settings.value("/TabsOnTop", false).toBool();
     undoLimit = settings.value("/UndoLimit", 10).toInt();
     d_project->undoStack()->setUndoLimit(undoLimit);
     autoSave = settings.value("/AutoSave", true).toBool();
     autoSaveTime = settings.value("/AutoSaveTime", 15).toInt();
     defaultScriptingLang = settings.value("/ScriptingLang", "muParser").toString();
 
-    QLocale temp_locale = QLocale(settings.value("/Locale", QLocale::system().name()).toString());
-    bool usegl = settings.value("/LocaleUseGroupSeparator", true).toBool();
+    // decimal DOT by default regardless of the system locale (can be changed in the settings)
+    QLocale temp_locale = QLocale(settings.value("/Locale", "C").toString());
+    bool usegl = settings.value("/LocaleUseGroupSeparator", false).toBool();
     if (usegl)
         temp_locale.setNumberOptions(temp_locale.numberOptions() & ~QLocale::OmitGroupSeparator);
     else
@@ -4170,13 +5660,16 @@ void ApplicationWindow::readSettings()
     restoreGeometry(settings.value("/ProjectWindow/Geometry").toByteArray());
 
     // restore dock windows and tool bars
-    restoreState(settings.value("/DockWindows").toByteArray());
+    if (settings.contains("/DockWindows"))
+        restoreState(settings.value("/DockWindows").toByteArray());
+    else // the first start: a new user has to see that a project has folders
+        explorerWindow.show();
     explorerSplitter->restoreState(settings.value("/ExplorerSplitter").toByteArray());
 
     QStringList applicationFont = settings.value("/Font").toStringList();
     if (applicationFont.size() == 4)
-        appFont = QFont(applicationFont[0], applicationFont[1].toInt(), applicationFont[2].toInt(),
-                        applicationFont[3].toInt());
+        appFont = savedFont(applicationFont[0], applicationFont[1], applicationFont[2],
+                        applicationFont[3]);
 
     settings.beginGroup("/Dialogs");
     d_extended_open_dialog = settings.value("/ExtendedOpenDialog", true).toBool();
@@ -4212,8 +5705,14 @@ void ApplicationWindow::readSettings()
     QString defaultFitPluginsPath = "/usr/lib/scidavis/plugins";
 #endif
 #endif // defined PLUGIN_PATH
+    // a copy without an installer has them beside the program, and may be moved to another folder
+    const QString besideProgram = qApp->applicationDirPath() + "/fitPlugins";
+    if (QDir(besideProgram).exists())
+        defaultFitPluginsPath = besideProgram;
 #ifdef DYNAMIC_PLUGIN_PATH
     fitPluginsPath = settings.value("/FitPlugins", defaultFitPluginsPath).toString();
+    if (!QDir(fitPluginsPath).exists())
+        fitPluginsPath = defaultFitPluginsPath;
 #else // defined PLUGIN_PATH
     fitPluginsPath = defaultFitPluginsPath;
 #endif
@@ -4229,6 +5728,16 @@ void ApplicationWindow::readSettings()
 #endif
     locktoolbar->setChecked(settings.value("LockToolbars", false).toBool());
     settings.endGroup(); // Paths
+    {
+        QFont sf = CodeEdit::editorFont();
+        const QString saved = settings.value("/ScriptFont").toString();
+        if (!saved.isEmpty())
+            sf.fromString(saved);
+        CodeEdit::setEditorFont(sf);
+        CodeEdit::setLineNumbersOn(settings.value("/EditorLineNumbers", true).toBool());
+        CodeEdit::setWhitespaceOn(settings.value("/EditorWhitespace", false).toBool());
+        CodeEdit::setWrapOn(settings.value("/EditorWrap", false).toBool());
+    }
     settings.endGroup();
     /* ------------- end group General ------------------- */
 
@@ -4252,19 +5761,25 @@ void ApplicationWindow::readSettings()
 
     /* ---------------- group Tables --------------- */
     settings.beginGroup("/Tables");
-    d_show_table_comments = settings.value("/DisplayComments", false).toBool();
+    d_show_table_comments = settings.value("/DisplayComments", true).toBool();
     QStringList tableFonts = settings.value("/Fonts").toStringList();
     if (tableFonts.size() == 8) {
-        tableTextFont = QFont(tableFonts[0], tableFonts[1].toInt(), tableFonts[2].toInt(),
-                              tableFonts[3].toInt());
-        tableHeaderFont = QFont(tableFonts[4], tableFonts[5].toInt(), tableFonts[6].toInt(),
-                                tableFonts[7].toInt());
+        tableTextFont = savedFont(tableFonts[0], tableFonts[1], tableFonts[2],
+                              tableFonts[3]);
+        tableHeaderFont = savedFont(tableFonts[4], tableFonts[5], tableFonts[6],
+                                tableFonts[7]);
     }
 
     settings.beginGroup("/Colors");
     tableBkgdColor = QColor(COLORVALUE(settings.value("/Background", "#ffffffff").toString()));
     tableTextColor = QColor(COLORVALUE(settings.value("/Text", "#ff000000").toString()));
     tableHeaderColor = QColor(COLORVALUE(settings.value("/Header", "#ff000000").toString()));
+    if (appTheme == 1 && tableBkgdColor == QColor(Qt::white) && tableTextColor == QColor(Qt::black)) {
+        // untouched light defaults would be unreadable on the dark theme
+        tableBkgdColor = QColor(35, 35, 38);
+        tableTextColor = QColor(225, 225, 225);
+        tableHeaderColor = QColor(225, 225, 225);
+    }
     settings.endGroup(); // Colors
     settings.endGroup();
     /* --------------- end group Tables ------------------------ */
@@ -4272,8 +5787,28 @@ void ApplicationWindow::readSettings()
     /* --------------- group 2D Plots ----------------------------- */
     settings.beginGroup("/2DPlots");
     settings.beginGroup("/General");
-    titleOn = settings.value("/Title", true).toBool();
-    allAxesOn = settings.value("/AllAxes", false).toBool();
+    titleOn = settings.value("/Title", false).toBool(); // no "Title" placeholder on new graphs
+    allAxesOn = settings.value("/AllAxes", true).toBool();
+    {
+        // The default look of a plot: "graph paper" - blue major and minor grid on a pale glassy blue.
+        // Plots made before this look existed keep what the user had; the first start with it
+        // (StyleVersion) puts the new defaults in once.
+        const bool oldLook = settings.value("/StyleVersion", 0).toInt() < 2;
+        auto get = [&](const char *key, const QVariant &def) {
+            return oldLook ? def : settings.value(key, def);
+        };
+        gridDef.majX = get("/GridMajorX", true).toBool();
+        gridDef.majY = get("/GridMajorY", true).toBool();
+        gridDef.minX = get("/GridMinorX", true).toBool();
+        gridDef.minY = get("/GridMinorY", true).toBool();
+        gridDef.majColor = QColor(get("/GridMajorColor", "#7aa5d8").toString());
+        gridDef.minColor = QColor(get("/GridMinorColor", "#b4cfec").toString());
+        gridDef.majStyle = get("/GridMajorStyle", int(Qt::SolidLine)).toInt();
+        gridDef.minStyle = get("/GridMinorStyle", int(Qt::SolidLine)).toInt();
+        gridDef.majWidth = get("/GridMajorWidth", 1.0).toDouble();
+        gridDef.minWidth = get("/GridMinorWidth", 0.6).toDouble();
+        canvasBackgroundDef = QColor(get("/CanvasBackground", "#eef5fc").toString());
+    }
     canvasFrameOn = settings.value("/CanvasFrame", false).toBool();
     canvasFrameWidth = settings.value("/CanvasFrameWidth", 0).toInt();
     defaultPlotMargin = settings.value("/Margin", 0).toInt();
@@ -4288,28 +5823,28 @@ void ApplicationWindow::readSettings()
 
     QStringList graphFonts = settings.value("/Fonts").toStringList();
     if (graphFonts.size() == 16) {
-        plotAxesFont = QFont(graphFonts[0], graphFonts[1].toInt(), graphFonts[2].toInt(),
-                             graphFonts[3].toInt());
-        plotNumbersFont = QFont(graphFonts[4], graphFonts[5].toInt(), graphFonts[6].toInt(),
-                                graphFonts[7].toInt());
-        plotLegendFont = QFont(graphFonts[8], graphFonts[9].toInt(), graphFonts[10].toInt(),
-                               graphFonts[11].toInt());
-        plotTitleFont = QFont(graphFonts[12], graphFonts[13].toInt(), graphFonts[14].toInt(),
-                              graphFonts[15].toInt());
+        plotAxesFont = savedFont(graphFonts[0], graphFonts[1], graphFonts[2],
+                             graphFonts[3]);
+        plotNumbersFont = savedFont(graphFonts[4], graphFonts[5], graphFonts[6],
+                                graphFonts[7]);
+        plotLegendFont = savedFont(graphFonts[8], graphFonts[9], graphFonts[10],
+                               graphFonts[11]);
+        plotTitleFont = savedFont(graphFonts[12], graphFonts[13], graphFonts[14],
+                              graphFonts[15]);
     }
     settings.endGroup(); // General
 
     settings.beginGroup("/Curves");
     defaultCurveStyle = settings.value("/Style", Graph::LineSymbols).toInt();
-    defaultCurveLineWidth = settings.value("/LineWidth", 1).toInt();
-    defaultSymbolSize = settings.value("/SymbolSize", 7).toInt();
+    defaultCurveLineWidth = settings.value("/LineWidth", 2).toInt();
+    defaultSymbolSize = settings.value("/SymbolSize", 9).toInt();
     settings.endGroup(); // Curves
 
     settings.beginGroup("/Ticks");
-    majTicksStyle = settings.value("/MajTicksStyle", ScaleDraw::Out).toInt();
-    minTicksStyle = settings.value("/MinTicksStyle", ScaleDraw::Out).toInt();
-    minTicksLength = settings.value("/MinTicksLength", 5).toInt();
-    majTicksLength = settings.value("/MajTicksLength", 9).toInt();
+    majTicksStyle = settings.value("/MajTicksStyle", ScaleDraw::In).toInt();
+    minTicksStyle = settings.value("/MinTicksStyle", ScaleDraw::In).toInt();
+    minTicksLength = settings.value("/MinTicksLength", 4).toInt();
+    majTicksLength = settings.value("/MajTicksLength", 8).toInt();
     settings.endGroup(); // Ticks
 
     settings.beginGroup("/Legend");
@@ -4346,12 +5881,12 @@ void ApplicationWindow::readSettings()
 
     QStringList plot3DFonts = settings.value("/Fonts").toStringList();
     if (plot3DFonts.size() == 12) {
-        plot3DTitleFont = QFont(plot3DFonts[0], plot3DFonts[1].toInt(), plot3DFonts[2].toInt(),
-                                plot3DFonts[3].toInt());
-        plot3DNumbersFont = QFont(plot3DFonts[4], plot3DFonts[5].toInt(), plot3DFonts[6].toInt(),
-                                  plot3DFonts[7].toInt());
-        plot3DAxesFont = QFont(plot3DFonts[8], plot3DFonts[9].toInt(), plot3DFonts[10].toInt(),
-                               plot3DFonts[11].toInt());
+        plot3DTitleFont = savedFont(plot3DFonts[0], plot3DFonts[1], plot3DFonts[2],
+                                plot3DFonts[3]);
+        plot3DNumbersFont = savedFont(plot3DFonts[4], plot3DFonts[5], plot3DFonts[6],
+                                  plot3DFonts[7]);
+        plot3DAxesFont = savedFont(plot3DFonts[8], plot3DFonts[9], plot3DFonts[10],
+                               plot3DFonts[11]);
     }
 
     settings.beginGroup("/Colors");
@@ -4388,7 +5923,7 @@ void ApplicationWindow::readSettings()
     strip_spaces = settings.value("/StripSpaces", false).toBool();
     simplify_spaces = settings.value("/SimplifySpaces", false).toBool();
     d_ASCII_file_filter = settings.value("/AsciiFileTypeFilter", "*").toString();
-    d_ASCII_import_locale = settings.value("/AsciiImportLocale", "C").toString();
+    d_ASCII_import_locale = QLocale(settings.value("/AsciiImportLocale", "C").toString());
     d_convert_to_numeric = settings.value("/ConvertToNumeric", true).toBool();
     settings.endGroup(); // Import ASCII
 
@@ -4398,9 +5933,12 @@ void ApplicationWindow::readSettings()
     d_export_quality = settings.value("/ImageQuality", 100).toInt();
     d_export_resolution = settings.value("/Resolution", 72).toInt();
     d_export_color = settings.value("/ExportColor", true).toBool();
-    d_export_vector_size = settings.value("/ExportPageSize", QPrinter::Custom).toInt();
+    d_export_vector_size = settings.value("/ExportPageSize", QPageSize::Custom).toInt();
     d_keep_plot_aspect = settings.value("/KeepAspect", true).toBool();
-    d_export_orientation = settings.value("/Orientation", QPrinter::Landscape).toInt();
+    d_export_orientation = settings.value("/Orientation", QPageLayout::Landscape).toInt();
+    d_export_figure = settings.value("/FigureMode", false).toBool();
+    d_export_figure_w = settings.value("/FigureWidthMm", 85.0).toDouble();
+    d_export_figure_h = settings.value("/FigureHeightMm", 0.0).toDouble();
     settings.endGroup(); // ExportImage
 }
 
@@ -4413,9 +5951,21 @@ void ApplicationWindow::saveSettings()
     settings.setValue("/AutoSearchUpdates", autoSearchUpdates);
 #endif
     settings.setValue("/Language", appLanguage);
+    settings.setValue("/ScriptFont", CodeEdit::editorFont().toString());
+    settings.setValue("/EditorLineNumbers", CodeEdit::lineNumbersOn());
+    settings.setValue("/EditorWhitespace", CodeEdit::whitespaceOn());
+    settings.setValue("/EditorWrap", CodeEdit::wrapOn());
+    // CrashHandler::enabled() reads another key inside of this group and would switch the reports on again
+    settings.setValue("/CrashReports", settings.value("/CrashReports", true).toBool());
     settings.setValue("/ShowWindowsPolicy", show_windows_policy);
     settings.setValue("/RecentProjects", recentProjects);
+    settings.setValue("/RecentDataFiles", recentDataFiles);
+    settings.setValue("/ReopenLastProject", reopenLastProject);
     settings.setValue("/Style", appStyle);
+    settings.setValue("/Theme", appTheme);
+    settings.setValue("/TabbedWindows", tabbedWindows);
+    settings.setValue("/FixedWidthTabs", fixedWidthTabs);
+    settings.setValue("/TabsOnTop", tabsOnTop);
     settings.setValue("/AutoSave", autoSave);
     settings.setValue("/AutoSaveTime", autoSaveTime);
     settings.setValue("/UndoLimit", undoLimit);
@@ -4514,6 +6064,18 @@ void ApplicationWindow::saveSettings()
     settings.beginGroup("/General");
     settings.setValue("/Title", titleOn);
     settings.setValue("/AllAxes", allAxesOn);
+    settings.setValue("/StyleVersion", 2);
+    settings.setValue("/CanvasBackground", canvasBackgroundDef.name());
+    settings.setValue("/GridMajorX", gridDef.majX);
+    settings.setValue("/GridMajorY", gridDef.majY);
+    settings.setValue("/GridMinorX", gridDef.minX);
+    settings.setValue("/GridMinorY", gridDef.minY);
+    settings.setValue("/GridMajorColor", gridDef.majColor.name());
+    settings.setValue("/GridMinorColor", gridDef.minColor.name());
+    settings.setValue("/GridMajorStyle", gridDef.majStyle);
+    settings.setValue("/GridMinorStyle", gridDef.minStyle);
+    settings.setValue("/GridMajorWidth", gridDef.majWidth);
+    settings.setValue("/GridMinorWidth", gridDef.minWidth);
     settings.setValue("/CanvasFrame", canvasFrameOn);
     settings.setValue("/CanvasFrameWidth", canvasFrameWidth);
     settings.setValue("/Margin", defaultPlotMargin);
@@ -4645,14 +6207,85 @@ void ApplicationWindow::saveSettings()
     settings.setValue("/Resolution", d_export_resolution);
     settings.setValue("/ExportColor", d_export_color);
     settings.setValue("/ExportPageSize", d_export_vector_size);
+    settings.setValue("/FigureMode", d_export_figure);
+    settings.setValue("/FigureWidthMm", d_export_figure_w);
+    settings.setValue("/FigureHeightMm", d_export_figure_h);
     settings.setValue("/KeepAspect", d_keep_plot_aspect);
     settings.setValue("/Orientation", d_export_orientation);
     settings.endGroup(); // ExportImage
 }
 
+QString ApplicationWindow::completeFileName(QString &fileName, const QString &filter)
+{
+    QStringList known { "eps", "ps", "pdf", "svg", "txt", "csv", "dat" };
+    for (const QByteArray &f : QImageWriter::supportedImageFormats())
+        known << QString(f).toLower();
+    // the suffix that was typed is the format; "fig 1.5" has none
+    const QString suffix = QFileInfo(fileName).suffix().toLower();
+    if (known.contains(suffix))
+        return "." + suffix;
+
+    QString format = filter;
+    format.remove("*");
+    fileName += format;
+    // the file dialog has asked about the name without the suffix
+    if (QFile::exists(fileName)
+        && QMessageBox::question(this, tr("Overwrite file?"),
+                                 tr("A file called: <p><b>%1</b><p>already exists. "
+                                    "Do you want to overwrite it?")
+                                         .arg(fileName))
+                != QMessageBox::Yes)
+        return QString();
+    return format.toLower();
+}
+
+bool ApplicationWindow::writeGraphFile(MultiLayer *plot, Graph *layer, Graph3D *plot3D,
+                                       const QString &fileName, const QString &format,
+                                       ImageExportDialog *options)
+{
+    const bool existed = QFile::exists(fileName);
+    QFile file(fileName);
+    if (!file.open(QIODevice::ReadWrite)) {
+        QApplication::restoreOverrideCursor();
+        QMessageBox::critical(this, tr("Export Error"),
+                              tr("Could not write to file: <br><h4> %1 </h4><p>Please verify that "
+                                 "you have the right to write to this location!")
+                                      .arg(fileName));
+        return false;
+    }
+    file.close();
+    if (!existed)
+        file.remove(); // PostScript of a 2D graph becomes a PDF with another name
+
+    const bool vector = format == ".eps" || format == ".ps" || format == ".pdf";
+    const bool figure = options->figureMode() && plot && (format == ".pdf" || format == ".svg");
+    if (figure)
+        plot->exportFigure(fileName, options->figureWidthMm(), options->figureHeightMm(),
+                           options->color());
+    else if (vector || format == ".svg") {
+        if (plot3D)
+            plot3D->exportVector(fileName, format.mid(1));
+        else if (format == ".svg")
+            plot ? plot->exportSVG(fileName) : layer->exportSVG(fileName);
+        else if (plot)
+            plot->exportVector(fileName, options->resolution(), options->color(),
+                               options->keepAspect(), options->pageSize(),
+                               options->pageOrientation());
+        else
+            layer->exportVector(fileName, options->resolution(), options->color(),
+                                options->keepAspect(), options->pageSize(),
+                                options->pageOrientation());
+    } else if (plot3D)
+        plot3D->exportImage(fileName, options->quality());
+    else
+        plot ? plot->exportImage(fileName, options->quality())
+             : layer->exportImage(fileName, options->quality());
+    return true;
+}
+
 void ApplicationWindow::exportGraph()
 {
-    QWidget *w = d_workspace.activeSubWindow();
+    QWidget *w = currentWindow();
     if (!w)
         return;
 
@@ -4680,49 +6313,42 @@ void ApplicationWindow::exportGraph()
     if (ied->selectedFiles().isEmpty())
         return;
 
-    QString selected_filter = ied->selectedNameFilter();
     QString file_name = ied->selectedFiles()[0];
-    QFileInfo file_info(file_name);
-    if (!file_info.fileName().contains("."))
-        file_name.append(selected_filter.remove("*"));
+    const QString format = completeFileName(file_name, ied->selectedNameFilter());
+    if (!format.isEmpty())
+        writeGraphFile(plot2D, 0, plot3D, file_name, format, ied);
+}
 
-    QFile file(file_name);
-    if (!file.open(QIODevice::WriteOnly)) {
-        QMessageBox::critical(this, tr("Export Error"),
-                              tr("Could not write to file: <br><h4> %1 </h4><p>Please verify that "
-                                 "you have the right to write to this location!")
-                                      .arg(file_name));
-        return;
-    }
+void ApplicationWindow::exportPgfplots()
+{
+    MultiLayer *ml = qobject_cast<MultiLayer *>(currentWindow());
+    if (ml && ml->activeGraph())
+        PgfplotsExport::exportDialog(ml->activeGraph(), this);
+    else
+        QMessageBox::information(this, tr("Export to pgfplots"), tr("Select a 2D graph first."));
+}
 
-    if (selected_filter.contains(".eps") || selected_filter.contains(".pdf")
-        || selected_filter.contains(".ps")) {
-        if (plot3D)
-            plot3D->exportVector(file_name, selected_filter.remove(QRegularExpression("\\.")));
-        else if (plot2D)
-            plot2D->exportVector(file_name, ied->resolution(), ied->color(), ied->keepAspect(),
-                                 ied->pageSize(), ied->pageOrientation());
-    } else if (selected_filter.contains(".svg")) {
-        if (plot2D)
-            plot2D->exportSVG(file_name);
-        else
-            plot3D->exportVector(file_name, "svg");
-    } else {
-        QList<QByteArray> list = QImageWriter::supportedImageFormats();
-        for (int i = 0; i < (int)list.count(); i++) {
-            if (selected_filter.contains("." + (list[i]).toLower())) {
-                if (plot2D)
-                    plot2D->exportImage(file_name, ied->quality());
-                else if (plot3D)
-                    plot3D->exportImage(file_name, ied->quality());
-            }
-        }
-    }
+void ApplicationWindow::exportGnuplot()
+{
+    MultiLayer *ml = qobject_cast<MultiLayer *>(currentWindow());
+    if (ml && ml->activeGraph())
+        GnuplotExport::exportDialog(ml->activeGraph(), this);
+    else
+        QMessageBox::information(this, tr("Export to gnuplot"), tr("Select a 2D graph first."));
+}
+
+void ApplicationWindow::openInGnuplot()
+{
+    MultiLayer *ml = qobject_cast<MultiLayer *>(currentWindow());
+    if (ml && ml->activeGraph())
+        GnuplotExport::openInGnuplot(ml->activeGraph(), this);
+    else
+        QMessageBox::information(this, tr("Open in gnuplot"), tr("Select a 2D graph first."));
 }
 
 void ApplicationWindow::exportLayer()
 {
-    QWidget *w = d_workspace.activeSubWindow();
+    QWidget *w = currentWindow();
     if (!w || !w->inherits("MultiLayer"))
         return;
 
@@ -4739,38 +6365,16 @@ void ApplicationWindow::exportLayer()
     if (ied->selectedFiles().isEmpty())
         return;
 
-    QString selected_filter = ied->selectedNameFilter();
     QString file_name = ied->selectedFiles()[0];
-    QFileInfo file_info(file_name);
-    if (!file_info.fileName().contains("."))
-        file_name.append(selected_filter.remove("*"));
-
-    QFile file(file_name);
-    if (!file.open(QIODevice::WriteOnly)) {
-        QMessageBox::critical(this, tr("Export Error"),
-                              tr("Could not write to file: <br><h4> %1 </h4><p>Please verify that "
-                                 "you have the right to write to this location!")
-                                      .arg(file_name));
-        return;
-    }
-
-    if (selected_filter.contains(".eps") || selected_filter.contains(".pdf")
-        || selected_filter.contains(".ps"))
-        g->exportVector(file_name, ied->resolution(), ied->color(), ied->keepAspect(),
-                        ied->pageSize(), ied->pageOrientation());
-    else if (selected_filter.contains(".svg"))
-        g->exportSVG(file_name);
-    else {
-        QList<QByteArray> list = QImageWriter::supportedImageFormats();
-        for (int i = 0; i < (int)list.count(); i++)
-            if (selected_filter.contains("." + (list[i]).toLower()))
-                g->exportImage(file_name, ied->quality());
-    }
+    const QString format = completeFileName(file_name, ied->selectedNameFilter());
+    if (!format.isEmpty())
+        writeGraphFile(0, g, 0, file_name, format, ied);
 }
 
 void ApplicationWindow::exportAllGraphs()
 {
-    ImageExportDialog *ied = new ImageExportDialog(this, true, d_extended_export_dialog);
+    const auto dialog = std::make_unique<ImageExportDialog>(this, true, d_extended_export_dialog);
+    ImageExportDialog *ied = dialog.get();
     ied->setWindowTitle(tr("Choose a directory to export the graphs to"));
     QStringList tmp = ied->nameFilters();
     ied->setFileMode(QFileDialog::Directory);
@@ -4839,35 +6443,8 @@ void ApplicationWindow::exportAllGraphs()
                 return;
             }
         }
-        if (!f.open(QIODevice::WriteOnly)) {
-            QApplication::restoreOverrideCursor();
-            QMessageBox::critical(
-                    this, tr("Export Error"),
-                    tr("Could not write to file: <br><h4>%1</h4><p>"
-                       "Please verify that you have the right to write to this location!")
-                            .arg(file_name));
+        if (!writeGraphFile(plot2D, 0, plot3D, file_name, file_suffix, ied))
             return;
-        }
-        if (file_suffix.contains(".eps") || file_suffix.contains(".pdf")
-            || file_suffix.contains(".ps")) {
-            if (plot3D)
-                plot3D->exportVector(file_name, file_suffix.remove("."));
-            else if (plot2D)
-                plot2D->exportVector(file_name, ied->resolution(), ied->color());
-        } else if (file_suffix.contains(".svg")) {
-            if (plot2D)
-                plot2D->exportSVG(file_name);
-        } else {
-            QList<QByteArray> list = QImageWriter::supportedImageFormats();
-            for (int i = 0; i < (int)list.count(); i++) {
-                if (file_suffix.contains("." + (list[i]).toLower())) {
-                    if (plot2D)
-                        plot2D->exportImage(file_name, ied->quality());
-                    else if (plot3D)
-                        plot3D->exportImage(file_name, ied->quality());
-                }
-            }
-        }
     }
 
     QApplication::restoreOverrideCursor();
@@ -4921,7 +6498,8 @@ void ApplicationWindow::restoreWindowGeometry(ApplicationWindow *app, MyWidget *
         app->setListView(caption, tr("Maximized"));
     } else {
         QStringList lst = s.split("\t");
-        w->setGeometry(lst[1].toInt(), lst[2].toInt(), lst[3].toInt(), lst[4].toInt());
+        if (lst.count() > 4)
+            w->setGeometry(lst[1].toInt(), lst[2].toInt(), lst[3].toInt(), lst[4].toInt());
         w->setStatus(MyWidget::Normal);
 
         if (lst.count() > 5) {
@@ -4951,23 +6529,15 @@ bool ApplicationWindow::saveProject()
         || projectname.endsWith(".ogw", Qt::CaseInsensitive)
         || projectname.endsWith(".ogg", Qt::CaseInsensitive)
         || projectname.endsWith(".org", Qt::CaseInsensitive)) {
-        saveProjectAs();
-        return false;
+        return saveProjectAs();
     }
 
-    bool compress = false;
-    QString fn = projectname;
-    if (fn.endsWith(".gz")) {
-        fn = fn.left(fn.length() - 3);
-        compress = true;
-    }
+    pluginEvent("before_save"); // what was typed in the console goes into the project
 
-    saveFolder(projectFolder(), fn);
+    if (!saveFolder(projectFolder(), projectname))
+        return false; // the project stays "not saved": closing the window asks again
 
-    if (compress)
-        file_compress(QFile::encodeName(fn).constData(), "wb9");
-
-    setWindowTitle("SciDAVis - " + projectname);
+    updateMainTitle();
     savedProject();
     actionUndo->setEnabled(false);
     actionRedo->setEnabled(false);
@@ -4983,7 +6553,7 @@ bool ApplicationWindow::saveProject()
     return true;
 }
 
-void ApplicationWindow::saveProjectAs()
+bool ApplicationWindow::saveProjectAs()
 {
     QString filter = tr("SciDAVis project") + " (*.sciprj);;";
     filter += tr("Compressed SciDAVis project") + " (*.sciprj.gz)";
@@ -4991,34 +6561,38 @@ void ApplicationWindow::saveProjectAs()
     QString selectedFilter;
     QString fn = QFileDialog::getSaveFileName(this, tr("Save Project As"), workingDir, filter,
                                               &selectedFilter);
-    if (!fn.isEmpty()) {
-        QFileInfo fi(fn);
-        workingDir = fi.absolutePath();
-        QString baseName = fi.fileName();
-        if (!baseName.endsWith(".sciprj") && !baseName.endsWith(".sciprj.gz")) {
-            fn.append(".sciprj");
-            if (selectedFilter.contains(".gz"))
-                fn.append(".gz");
-        }
-        projectname = fn;
-
-        if (saveProject()) {
-            recentProjects.removeAll(fn);
-            recentProjects.push_front(fn);
-            updateRecentProjectsList();
-
-            QFileInfo fi(fn);
-            QString baseName = fi.baseName();
-            FolderListItem *item = (FolderListItem *)folders.topLevelItem(0);
-            item->setText(0, baseName);
-            item->folder()->setName(baseName);
-        }
+    if (fn.isEmpty())
+        return false;
+    QFileInfo fi(fn);
+    workingDir = fi.absolutePath();
+    QString baseName = fi.fileName();
+    if (!baseName.endsWith(".sciprj") && !baseName.endsWith(".sciprj.gz")) {
+        fn.append(".sciprj");
+        if (selectedFilter.contains(".gz"))
+            fn.append(".gz");
     }
+    const QString before = projectname;
+    projectname = fn;
+
+    if (!saveProject()) {
+        projectname = before;
+        return false;
+    }
+    recentProjects.removeAll(fn);
+    recentProjects.push_front(fn);
+    updateRecentProjectsList();
+
+    fi = QFileInfo(fn);
+    baseName = fi.baseName();
+    FolderListItem *item = (FolderListItem *)folders.topLevelItem(0);
+    item->setText(0, baseName);
+    item->folder()->setName(baseName);
+    return true;
 }
 
 void ApplicationWindow::saveNoteAs()
 {
-    Note *w = (Note *)d_workspace.activeSubWindow();
+    Note *w = (Note *)currentWindow();
     if (!w || !w->inherits("Note"))
         return;
     w->exportASCII();
@@ -5026,7 +6600,7 @@ void ApplicationWindow::saveNoteAs()
 
 void ApplicationWindow::saveAsTemplate()
 {
-    MyWidget *w = (MyWidget *)d_workspace.activeSubWindow();
+    MyWidget *w = (MyWidget *)currentWindow();
     if (!w)
         return;
 
@@ -5065,7 +6639,7 @@ void ApplicationWindow::saveAsTemplate()
         QString text = SciDAVis::schemaVersion() + " template file\n";
         text += w->saveAsTemplate(windowGeometryInfo(w));
         QTextStream t(&f);
-        t.setCodec(QTextCodec::codecForName("UTF-8"));
+        t.setEncoding(QStringConverter::Utf8);
         t << text;
         f.close();
         QApplication::restoreOverrideCursor();
@@ -5074,7 +6648,7 @@ void ApplicationWindow::saveAsTemplate()
 
 void ApplicationWindow::renameActiveWindow()
 {
-    MyWidget *m = (MyWidget *)d_workspace.activeSubWindow();
+    MyWidget *m = qobject_cast<MyWidget *>(currentWindow());
     if (!m)
         return;
 
@@ -5099,20 +6673,38 @@ bool ApplicationWindow::renameWindow(MyWidget *w, const QString &text)
 
     QString name = w->name();
 
-    QString newName = text;
-    newName.replace("-", "_");
-    if (newName.isEmpty()) {
-        QMessageBox::critical(this, tr("Error"), tr("Please enter a valid name!"));
-        return false;
-    } else if (newName.contains(QRegExp("\\W"))) {
-        QMessageBox::critical(
-                this, tr("Error"),
-                tr("The name you chose is not valid: only letters and digits are allowed!") + "<p>"
-                        + tr("Please choose another name!"));
-        return false;
-    }
+    QString newName = text.trimmed();
+    if (w->inherits("Note")) {
+        if (newName.isEmpty()) {
+            QMessageBox::critical(this, tr("Error"), tr("Please enter a valid name!"));
+            return false;
+        }
+        if (newName.contains(QRegularExpression("[^\\w.\\- ]",
+                                                QRegularExpression::UseUnicodePropertiesOption))) {
+            QMessageBox::critical(
+                    this, tr("Error"),
+                    tr("The name you chose is not valid: only letters, digits, '.', '_' and '-' "
+                       "are allowed!")
+                            + "<p>" + tr("Please choose another name!"));
+            return false;
+        }
+    } else {
+        newName.replace("-", "_");
+        if (newName.isEmpty()) {
+            QMessageBox::critical(this, tr("Error"), tr("Please enter a valid name!"));
+            return false;
+        } else if (newName.contains(
+                           QRegularExpression("\\W",
+                                              QRegularExpression::UseUnicodePropertiesOption))) {
+            QMessageBox::critical(
+                    this, tr("Error"),
+                    tr("The name you chose is not valid: only letters and digits are allowed!")
+                            + "<p>" + tr("Please choose another name!"));
+            return false;
+        }
 
-    newName.replace("_", "-");
+        newName.replace("_", "-");
+    }
 
     while (alreadyUsedName(newName)) {
         QMessageBox::critical(this, tr("Error"),
@@ -5140,6 +6732,8 @@ bool ApplicationWindow::renameWindow(MyWidget *w, const QString &text)
     w->setName(newName);
     w->setCaptionPolicy(w->captionPolicy());
     renameListViewItem(name, newName);
+    if (w->inherits("Table") || w->inherits("MultiLayer"))
+        Journal::record(QString("sp.rename(%1, %2)").arg(Journal::quoted(name), Journal::quoted(newName)));
     return true;
 }
 
@@ -5182,17 +6776,17 @@ QStringList ApplicationWindow::columnsList()
 
 void ApplicationWindow::showCurvesDialog()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    if (((MultiLayer *)d_workspace.activeSubWindow())->isEmpty()) {
+    if (((MultiLayer *)currentWindow())->isEmpty()) {
         QMessageBox::warning(this, tr("Error"),
                              tr("<h4>There are no plot layers available in this window.</h4>"
                                 "<p><h4>Please add a layer and try again!</h4>"));
         return;
     }
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     if (!g)
         return;
 
@@ -5220,7 +6814,7 @@ QList<MyWidget *> *ApplicationWindow::tableList()
 
 void ApplicationWindow::showPlotAssociations(int curve)
 {
-    QWidget *w = d_workspace.activeSubWindow();
+    QWidget *w = currentWindow();
     if (!w || !w->inherits("MultiLayer"))
         return;
 
@@ -5237,7 +6831,7 @@ void ApplicationWindow::showPlotAssociations(int curve)
 
 void ApplicationWindow::showTitleDialog()
 {
-    QWidget *w = d_workspace.activeSubWindow();
+    QWidget *w = currentWindow();
     if (!w)
         return;
 
@@ -5269,10 +6863,10 @@ void ApplicationWindow::showTitleDialog()
 
 void ApplicationWindow::showXAxisTitleDialog()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     if (g) {
         TextDialog *td = new TextDialog(TextDialog::AxisTitle, this, Qt::Widget);
         td->setAttribute(Qt::WA_DeleteOnClose);
@@ -5294,10 +6888,10 @@ void ApplicationWindow::showXAxisTitleDialog()
 
 void ApplicationWindow::showYAxisTitleDialog()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     if (g) {
         TextDialog *td = new TextDialog(TextDialog::AxisTitle, this, Qt::Widget);
         td->setAttribute(Qt::WA_DeleteOnClose);
@@ -5319,10 +6913,10 @@ void ApplicationWindow::showYAxisTitleDialog()
 
 void ApplicationWindow::showRightAxisTitleDialog()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     if (g) {
         TextDialog *td = new TextDialog(TextDialog::AxisTitle, this, Qt::Widget);
         td->setAttribute(Qt::WA_DeleteOnClose);
@@ -5346,10 +6940,10 @@ void ApplicationWindow::showRightAxisTitleDialog()
 
 void ApplicationWindow::showTopAxisTitleDialog()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     if (g) {
         TextDialog *td = new TextDialog(TextDialog::AxisTitle, this, Qt::Widget);
         td->setAttribute(Qt::WA_DeleteOnClose);
@@ -5371,7 +6965,7 @@ void ApplicationWindow::showTopAxisTitleDialog()
 
 void ApplicationWindow::showExportASCIIDialog()
 {
-    Table *table = qobject_cast<Table *>(d_workspace.activeSubWindow());
+    Table *table = qobject_cast<Table *>(currentWindow());
     if (table) {
         ExportDialog *ed = new ExportDialog(this, Qt::WindowContextHelpButtonHint);
         ed->setAttribute(Qt::WA_DeleteOnClose);
@@ -5447,12 +7041,9 @@ void ApplicationWindow::exportASCII(const QString &tableName, const QString &sep
             QFileDialog::getSaveFileName(this, tr("Choose a filename to save under"), asciiDirPath,
                                          "*.txt;;*.csv;;*.dat;;*.DAT", &selectedFilter);
     if (!fname.isEmpty()) {
-        QFileInfo fi(fname);
-        QString baseName = fi.fileName();
-        if (baseName.contains(".") == 0)
-            fname.append(selectedFilter.remove("*"));
-
-        asciiDirPath = fi.absolutePath();
+        asciiDirPath = QFileInfo(fname).absolutePath();
+        if (completeFileName(fname, selectedFilter).isEmpty())
+            return;
 
         QApplication::setOverrideCursor(QCursor(Qt::WaitCursor));
         t->exportASCII(fname, sep, colNames, expSelection);
@@ -5462,10 +7053,10 @@ void ApplicationWindow::exportASCII(const QString &tableName, const QString &sep
 
 void ApplicationWindow::correlate()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("Table"))
+    if (!currentWindow() || !currentWindow()->inherits("Table"))
         return;
 
-    Table *t = (Table *)d_workspace.activeSubWindow();
+    Table *t = (Table *)currentWindow();
     QStringList s = t->selectedColumns();
     if ((int)s.count() != 2) {
         QMessageBox::warning(this, tr("Error"),
@@ -5480,10 +7071,10 @@ void ApplicationWindow::correlate()
 
 void ApplicationWindow::autoCorrelate()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("Table"))
+    if (!currentWindow() || !currentWindow()->inherits("Table"))
         return;
 
-    Table *t = (Table *)d_workspace.activeSubWindow();
+    Table *t = (Table *)currentWindow();
     QStringList s = t->selectedColumns();
     if ((int)s.count() != 1) {
         QMessageBox::warning(this, tr("Error"),
@@ -5498,10 +7089,10 @@ void ApplicationWindow::autoCorrelate()
 
 void ApplicationWindow::convolute()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("Table"))
+    if (!currentWindow() || !currentWindow()->inherits("Table"))
         return;
 
-    Table *t = (Table *)d_workspace.activeSubWindow();
+    Table *t = (Table *)currentWindow();
     QStringList s = t->selectedColumns();
     if ((int)s.count() != 2) {
         QMessageBox::warning(this, tr("Error"),
@@ -5517,10 +7108,10 @@ void ApplicationWindow::convolute()
 
 void ApplicationWindow::deconvolute()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("Table"))
+    if (!currentWindow() || !currentWindow()->inherits("Table"))
         return;
 
-    Table *t = (Table *)d_workspace.activeSubWindow();
+    Table *t = (Table *)currentWindow();
     QStringList s = t->selectedColumns();
     if ((int)s.count() != 2) {
         QMessageBox::warning(this, tr("Error"),
@@ -5536,9 +7127,9 @@ void ApplicationWindow::deconvolute()
 
 void ApplicationWindow::showColStatistics()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("Table"))
+    if (!currentWindow() || !currentWindow()->inherits("Table"))
         return;
-    Table *t = (Table *)d_workspace.activeSubWindow();
+    Table *t = (Table *)currentWindow();
 
     if (int(t->selectedColumns().count()) > 0) {
         QList<int> targets;
@@ -5553,9 +7144,9 @@ void ApplicationWindow::showColStatistics()
 
 void ApplicationWindow::showRowStatistics()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("Table"))
+    if (!currentWindow() || !currentWindow()->inherits("Table"))
         return;
-    Table *t = (Table *)d_workspace.activeSubWindow();
+    Table *t = (Table *)currentWindow();
 
     if (t->numSelectedRows() > 0) {
         QList<int> targets;
@@ -5594,7 +7185,7 @@ void ApplicationWindow::plotStackedHistograms()
 
 void ApplicationWindow::showGeneralPlotDialog()
 {
-    MyWidget *plot = (MyWidget *)d_workspace.activeSubWindow();
+    MyWidget *plot = (MyWidget *)currentWindow();
     if (!plot)
         return;
 
@@ -5608,7 +7199,7 @@ void ApplicationWindow::showGeneralPlotDialog()
 
 void ApplicationWindow::showAxisDialog()
 {
-    QWidget *plot = (QWidget *)d_workspace.activeSubWindow();
+    QWidget *plot = (QWidget *)currentWindow();
     if (!plot)
         return;
 
@@ -5628,7 +7219,7 @@ void ApplicationWindow::showGridDialog()
 
 QDialog *ApplicationWindow::showScaleDialog()
 {
-    QWidget *w = d_workspace.activeSubWindow();
+    QWidget *w = currentWindow();
     if (!w)
         return 0;
 
@@ -5668,8 +7259,8 @@ AxesDialog *ApplicationWindow::showAxisPageFromAxisDialog(int axisPos)
 
 QDialog *ApplicationWindow::showPlot3dDialog()
 {
-    if (d_workspace.activeSubWindow() && d_workspace.activeSubWindow()->inherits("Graph3D")) {
-        Graph3D *g = (Graph3D *)d_workspace.activeSubWindow();
+    if (currentWindow() && currentWindow()->inherits("Graph3D")) {
+        Graph3D *g = (Graph3D *)currentWindow();
         if (!g->hasData()) {
             QApplication::restoreOverrideCursor();
             QMessageBox::warning(this, tr("Warning"),
@@ -5708,6 +7299,7 @@ QDialog *ApplicationWindow::showPlot3dDialog()
         connect(pd, SIGNAL(updatePoints(double, bool)), g, SLOT(updatePoints(double, bool)));
         connect(pd, SIGNAL(showWorksheet()), g, SLOT(showWorksheet()));
         connect(pd, SIGNAL(updateZoom(double)), g, SLOT(updateZoom(double)));
+        connect(pd, SIGNAL(updateTransparency(double)), g, SLOT(changeTransparency(double)));
         connect(pd, SIGNAL(updateScaling(double, double, double)), g,
                 SLOT(updateScaling(double, double, double)));
         connect(pd, SIGNAL(updateCones(double, int)), g, SLOT(updateCones(double, int)));
@@ -5715,6 +7307,7 @@ QDialog *ApplicationWindow::showPlot3dDialog()
                 SLOT(updateCross(double, double, bool, bool)));
 
         pd->setMeshLineWidth(g->meshLineWidth());
+        pd->setTransparency(g->transparency());
         pd->setDataColors(g->minDataColor(), g->maxDataColor());
         pd->setColors(g->titleColor(), g->meshColor(), g->axesColor(), g->numColor(),
                       g->labelColor(), g->bgColor(), g->gridColor());
@@ -5791,7 +7384,7 @@ QDialog *ApplicationWindow::showPlot3dDialog()
 
 void ApplicationWindow::showPlotDialog(int curveKey)
 {
-    QWidget *w = d_workspace.activeSubWindow();
+    QWidget *w = currentWindow();
     if (!w)
         return;
 
@@ -5818,10 +7411,10 @@ void ApplicationWindow::showCurvePlotDialog()
 
 QMenu *ApplicationWindow::showCurveContextMenuImpl(int curveKey)
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return nullptr;
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     DataCurve *c = (DataCurve *)g->curve(g->curveIndex(curveKey));
     if (!c || !c->isVisible())
         return nullptr;
@@ -5879,10 +7472,10 @@ QMenu *ApplicationWindow::showCurveContextMenuImpl(int curveKey)
 
 void ApplicationWindow::showAllCurves()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     if (!g)
         return;
 
@@ -5893,10 +7486,10 @@ void ApplicationWindow::showAllCurves()
 
 void ApplicationWindow::hideOtherCurves()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     if (!g)
         return;
 
@@ -5910,10 +7503,10 @@ void ApplicationWindow::hideOtherCurves()
 
 void ApplicationWindow::hideCurve()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     if (!g)
         return;
 
@@ -5923,10 +7516,10 @@ void ApplicationWindow::hideCurve()
 
 void ApplicationWindow::removeCurve()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     if (!g)
         return;
 
@@ -5955,10 +7548,10 @@ void ApplicationWindow::showCurveWorksheet(Graph *g, int curveIndex)
 
 void ApplicationWindow::showCurveWorksheet()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     if (!g)
         return;
 
@@ -5968,10 +7561,10 @@ void ApplicationWindow::showCurveWorksheet()
 
 void ApplicationWindow::zoomIn()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    MultiLayer *plot = (MultiLayer *)d_workspace.activeSubWindow();
+    MultiLayer *plot = (MultiLayer *)currentWindow();
     if (plot->isEmpty()) {
         QMessageBox::warning(this, tr("Warning"),
                              tr("<h4>There are no plot layers available in this window.</h4>"
@@ -5998,10 +7591,10 @@ void ApplicationWindow::zoomIn()
 
 void ApplicationWindow::zoomOut()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    MultiLayer *plot = (MultiLayer *)d_workspace.activeSubWindow();
+    MultiLayer *plot = (MultiLayer *)currentWindow();
     if (plot->isEmpty() || (Graph *)plot->activeGraph()->isPiePlot())
         return;
 
@@ -6011,10 +7604,10 @@ void ApplicationWindow::zoomOut()
 
 void ApplicationWindow::setAutoScale()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    MultiLayer *plot = (MultiLayer *)d_workspace.activeSubWindow();
+    MultiLayer *plot = (MultiLayer *)currentWindow();
     if (plot->isEmpty()) {
         QMessageBox::warning(this, tr("Warning"),
                              tr("<h4>There are no plot layers available in this window.</h4>"));
@@ -6030,10 +7623,10 @@ void ApplicationWindow::setAutoScale()
 
 void ApplicationWindow::removePoints()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    MultiLayer *plot = (MultiLayer *)d_workspace.activeSubWindow();
+    MultiLayer *plot = (MultiLayer *)currentWindow();
     if (plot->isEmpty()) {
         QMessageBox::warning(this, tr("Warning"),
                              tr("<h4>There are no plot layers available in this window.</h4>"
@@ -6072,10 +7665,10 @@ void ApplicationWindow::removePoints()
 
 void ApplicationWindow::movePoints()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    MultiLayer *plot = (MultiLayer *)d_workspace.activeSubWindow();
+    MultiLayer *plot = (MultiLayer *)currentWindow();
     if (plot->isEmpty()) {
         QMessageBox::warning(this, tr("Warning"),
                              tr("<h4>There are no plot layers available in this window.</h4>"
@@ -6117,7 +7710,7 @@ void ApplicationWindow::movePoints()
 
 void ApplicationWindow::exportPDF()
 {
-    QWidget *w = d_workspace.activeSubWindow();
+    QWidget *w = currentWindow();
     if (!w)
         return;
 
@@ -6131,9 +7724,16 @@ void ApplicationWindow::exportPDF()
                                                  workingDir, "*.pdf");
     if (!fname.isEmpty()) {
         QFileInfo fi(fname);
-        QString baseName = fi.fileName();
-        if (!baseName.contains("."))
+        if (!fname.endsWith(".pdf", Qt::CaseInsensitive)) { // "run.1" too
             fname.append(".pdf");
+            if (QFile::exists(fname) // the file dialog asked about the other name
+                && QMessageBox::question(this, tr("Overwrite file?"),
+                                         tr("A file called: <p><b>%1</b><p>already exists. "
+                                            "Do you want to overwrite it?")
+                                                 .arg(fname))
+                        != QMessageBox::Yes)
+                return;
+        }
 
         workingDir = fi.absolutePath();
 
@@ -6169,7 +7769,7 @@ void ApplicationWindow::print(MyWidget *w)
 // print active window
 void ApplicationWindow::print()
 {
-    MyWidget *w = (MyWidget *)(d_workspace.activeSubWindow());
+    MyWidget *w = (MyWidget *)(currentWindow());
     if (!w)
         return;
 
@@ -6179,8 +7779,8 @@ void ApplicationWindow::print()
 // print window from project explorer
 void ApplicationWindow::printWindow()
 {
-    WindowListItem *it = (WindowListItem *)lv.currentItem();
-    MyWidget *w = it->window();
+    auto *it = dynamic_cast<WindowListItem *>(lv.currentItem());
+    MyWidget *w = it ? it->window() : nullptr;
     if (!w)
         return;
 
@@ -6202,16 +7802,14 @@ void ApplicationWindow::printAllPlots()
             plots++;
     }
 
-    QPrintDialog dialog(&printer, this);
-    dialog.setMinMax(0, plots);
-    if (dialog.exec()) {
+    if (plots && choosePrinter(printer, this, plots)) {
         QPainter paint(&printer);
-
-        printer.setFromTo(0, plots);
-
+        bool first = true; // the first plot is on the first page, not on the second one
         for (auto w : windows) {
-            if (w->inherits("MultiLayer") && printer.newPage())
-                ((MultiLayer *)w)->printAllLayers(&paint);
+            if (!w->inherits("MultiLayer") || (!first && !printer.newPage()))
+                continue;
+            first = false;
+            ((MultiLayer *)w)->printAllLayers(&paint);
         }
         paint.end();
     }
@@ -6229,10 +7827,10 @@ void ApplicationWindow::showExpDecayDialog()
 
 void ApplicationWindow::showExpDecayDialog(int type)
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     if (!g || !g->validCurvesDataSize())
         return;
 
@@ -6256,7 +7854,7 @@ void ApplicationWindow::showExpDecay3Dialog()
 
 void ApplicationWindow::showFitDialog()
 {
-    QWidget *w = d_workspace.activeSubWindow();
+    QWidget *w = currentWindow();
     if (!w)
         return;
 
@@ -6289,10 +7887,10 @@ void ApplicationWindow::showFitDialog()
 
 void ApplicationWindow::showFilterDialog(int filter)
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     if (g && g->validCurvesDataSize()) {
         FilterDialog *fd = new FilterDialog(filter, this);
         fd->setAttribute(Qt::WA_DeleteOnClose);
@@ -6323,7 +7921,7 @@ void ApplicationWindow::bandBlockFilterDialog()
 
 void ApplicationWindow::showFFTDialog()
 {
-    QWidget *w = d_workspace.activeSubWindow();
+    QWidget *w = currentWindow();
     if (!w)
         return;
 
@@ -6347,10 +7945,10 @@ void ApplicationWindow::showFFTDialog()
 
 void ApplicationWindow::showSmoothDialog(int m)
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     if (!g || !g->validCurvesDataSize())
         return;
 
@@ -6377,10 +7975,10 @@ void ApplicationWindow::showSmoothAverageDialog()
 
 void ApplicationWindow::showInterpolationDialog()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     if (!g || !g->validCurvesDataSize())
         return;
 
@@ -6393,10 +7991,10 @@ void ApplicationWindow::showInterpolationDialog()
 
 void ApplicationWindow::showFitPolynomDialog()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     if (!g || !g->validCurvesDataSize())
         return;
 
@@ -6423,10 +8021,10 @@ void ApplicationWindow::updateLog(const QString &result)
 
 void ApplicationWindow::showIntegrationDialog()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     if (!g || !g->validCurvesDataSize())
         return;
 
@@ -6484,10 +8082,10 @@ void ApplicationWindow::showResults(const QString &s, bool ok)
 
 void ApplicationWindow::showScreenReader()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    MultiLayer *plot = (MultiLayer *)d_workspace.activeSubWindow();
+    MultiLayer *plot = (MultiLayer *)currentWindow();
     if (plot->isEmpty()) {
         QMessageBox::warning(this, tr("Warning"),
                              tr("<h4>There are no plot layers available in this window.</h4>"
@@ -6505,10 +8103,10 @@ void ApplicationWindow::showScreenReader()
 
 void ApplicationWindow::showRangeSelectors()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    MultiLayer *plot = (MultiLayer *)d_workspace.activeSubWindow();
+    MultiLayer *plot = (MultiLayer *)currentWindow();
     if (plot->isEmpty()) {
         QMessageBox::warning(this, tr("Warning"),
                              tr("There are no plot layers available in this window!"));
@@ -6537,10 +8135,10 @@ void ApplicationWindow::showRangeSelectors()
 
 void ApplicationWindow::showCursor()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    MultiLayer *plot = (MultiLayer *)d_workspace.activeSubWindow();
+    MultiLayer *plot = (MultiLayer *)currentWindow();
     if (plot->isEmpty()) {
         QMessageBox::warning(this, tr("Warning"),
                              tr("<h4>There are no plot layers available in this window.</h4>"
@@ -6568,10 +8166,10 @@ void ApplicationWindow::showCursor()
 
 void ApplicationWindow::newLegend()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    MultiLayer *plot = (MultiLayer *)d_workspace.activeSubWindow();
+    MultiLayer *plot = (MultiLayer *)currentWindow();
     if (plot->isEmpty()) {
         QMessageBox::warning(this, tr("Warning"),
                              tr("<h4>There are no plot layers available in this window.</h4>"
@@ -6586,10 +8184,10 @@ void ApplicationWindow::newLegend()
 
 void ApplicationWindow::addTimeStamp()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    MultiLayer *plot = (MultiLayer *)d_workspace.activeSubWindow();
+    MultiLayer *plot = (MultiLayer *)currentWindow();
     if (plot->isEmpty()) {
         QMessageBox::warning(this, tr("Warning"),
                              tr("<h4>There are no plot layers available in this window.</h4>"
@@ -6613,10 +8211,10 @@ void ApplicationWindow::addText()
     if (!btnPointer->isChecked())
         btnPointer->setChecked(true);
 
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    MultiLayer *plot = (MultiLayer *)d_workspace.activeSubWindow();
+    MultiLayer *plot = (MultiLayer *)currentWindow();
 
     switch (QMessageBox::information(
             this, tr("Add new layer?"),
@@ -6650,10 +8248,10 @@ void ApplicationWindow::addText()
 
 void ApplicationWindow::addImage()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    MultiLayer *plot = (MultiLayer *)d_workspace.activeSubWindow();
+    MultiLayer *plot = (MultiLayer *)currentWindow();
     if (plot->isEmpty()) {
         QMessageBox::warning(this, tr("Warning"),
                              tr("<h4>There are no plot layers available in this window.</h4>"
@@ -6688,10 +8286,10 @@ void ApplicationWindow::addImage()
 
 void ApplicationWindow::drawLine()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    MultiLayer *plot = (MultiLayer *)d_workspace.activeSubWindow();
+    MultiLayer *plot = (MultiLayer *)currentWindow();
     if (plot->isEmpty()) {
         QMessageBox::warning(this, tr("Warning"),
                              tr("<h4>There are no plot layers available in this window.</h4>"
@@ -6710,10 +8308,10 @@ void ApplicationWindow::drawLine()
 
 void ApplicationWindow::drawArrow()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    MultiLayer *plot = (MultiLayer *)d_workspace.activeSubWindow();
+    MultiLayer *plot = (MultiLayer *)currentWindow();
     if (plot->isEmpty()) {
         QMessageBox::warning(this, tr("Warning"),
                              tr("<h4>There are no plot layers available in this window.</h4>"
@@ -6732,10 +8330,10 @@ void ApplicationWindow::drawArrow()
 
 void ApplicationWindow::showImageDialog()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     if (g) {
         ImageMarker *im = (ImageMarker *)g->selectedMarkerPtr();
         if (!im)
@@ -6754,10 +8352,10 @@ void ApplicationWindow::showImageDialog()
 
 void ApplicationWindow::showLayerDialog()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    MultiLayer *plot = (MultiLayer *)d_workspace.activeSubWindow();
+    MultiLayer *plot = (MultiLayer *)currentWindow();
     if (plot->isEmpty()) {
         QMessageBox::warning(this, tr("Warning"),
                              tr("There are no plot layers available in this window."));
@@ -6772,10 +8370,10 @@ void ApplicationWindow::showLayerDialog()
 
 void ApplicationWindow::showPlotGeometryDialog()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    MultiLayer *plot = (MultiLayer *)d_workspace.activeSubWindow();
+    MultiLayer *plot = (MultiLayer *)currentWindow();
     Graph *g = plot->activeGraph();
     if (g) {
         ImageDialog *id = new ImageDialog(this);
@@ -6792,10 +8390,10 @@ void ApplicationWindow::showPlotGeometryDialog()
 
 void ApplicationWindow::showTextDialog()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     if (g) {
         Legend *m = (Legend *)g->selectedMarkerPtr();
         if (!m)
@@ -6823,10 +8421,10 @@ void ApplicationWindow::showTextDialog()
 
 void ApplicationWindow::showLineDialog()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     if (g) {
         ArrowMarker *lm = (ArrowMarker *)g->selectedMarkerPtr();
         if (!lm)
@@ -6840,19 +8438,19 @@ void ApplicationWindow::showLineDialog()
 
 void ApplicationWindow::addColToTable()
 {
-    Table *m = (Table *)d_workspace.activeSubWindow();
+    Table *m = (Table *)currentWindow();
     if (m)
         m->addCol();
 }
 
 void ApplicationWindow::clearSelection()
 {
-    if (lv.hasFocus()) {
+    if (lv.hasFocus() || folders.hasFocus()) { // never the cells of the window beside the explorer
         deleteSelectedItems();
         return;
     }
 
-    QWidget *m = (QWidget *)d_workspace.activeSubWindow();
+    QWidget *m = (QWidget *)currentWindow();
     if (!m)
         return;
 
@@ -6870,7 +8468,7 @@ void ApplicationWindow::clearSelection()
         else if (g->markerSelected())
             g->removeMarker();
     } else if (m->inherits("Note"))
-        ((Note *)m)->textWidget()->clear();
+        ((Note *)m)->textWidget()->removeSelectedText();
     emit modified();
 }
 
@@ -6881,7 +8479,7 @@ void ApplicationWindow::copySelection()
         return;
     }
 
-    QWidget *m = (QWidget *)d_workspace.activeSubWindow();
+    QWidget *m = (QWidget *)currentWindow();
     if (!m)
         return;
 
@@ -6907,7 +8505,7 @@ void ApplicationWindow::copySelection()
 
 void ApplicationWindow::cutSelection()
 {
-    QWidget *m = (QWidget *)d_workspace.activeSubWindow();
+    QWidget *m = (QWidget *)currentWindow();
     if (!m)
         return;
 
@@ -6938,7 +8536,7 @@ void ApplicationWindow::cutSelection()
 
 void ApplicationWindow::copyMarker()
 {
-    QWidget *m = (QWidget *)d_workspace.activeSubWindow();
+    QWidget *m = (QWidget *)currentWindow();
     MultiLayer *plot = (MultiLayer *)m;
     Graph *g = (Graph *)plot->activeGraph();
     if (g && g->markerSelected()) {
@@ -6955,6 +8553,7 @@ void ApplicationWindow::copyMarker()
             auxMrkFont = m->font();
             auxMrkBkg = m->frameStyle();
             auxMrkBkgColor = m->backgroundColor();
+            auxMrkAngle = m->angle();
         } else if (copiedMarkerType == Graph::Arrow) {
             ArrowMarker *m = (ArrowMarker *)g->selectedMarkerPtr();
             auxMrkWidth = m->width();
@@ -6976,7 +8575,7 @@ void ApplicationWindow::copyMarker()
 
 void ApplicationWindow::pasteSelection()
 {
-    QWidget *m = (QWidget *)d_workspace.activeSubWindow();
+    QWidget *m = (QWidget *)currentWindow();
     if (!m)
         return;
 
@@ -7014,7 +8613,7 @@ void ApplicationWindow::pasteSelection()
 
             if (copiedMarkerType == Graph::Text)
                 g->setCopiedTextOptions(auxMrkBkg, auxMrkText, auxMrkFont, auxMrkColor,
-                                        auxMrkBkgColor);
+                                        auxMrkBkgColor, auxMrkAngle);
             if (copiedMarkerType == Graph::Arrow)
                 g->setCopiedArrowOptions(auxMrkWidth, auxMrkStyle, auxMrkColor, startArrowOn,
                                          endArrowOn, arrowHeadLength, arrowHeadAngle,
@@ -7029,7 +8628,7 @@ void ApplicationWindow::pasteSelection()
 
 MyWidget *ApplicationWindow::clone()
 {
-    MyWidget *w = (MyWidget *)d_workspace.activeSubWindow();
+    MyWidget *w = (MyWidget *)currentWindow();
     if (!w) {
         QMessageBox::critical(this, tr("Duplicate window error"),
                               tr("There are no windows available in this project!"));
@@ -7079,8 +8678,10 @@ MyWidget *ApplicationWindow::clone(MyWidget *w)
             nw = openMatrixPlot3D(caption, s, g->xStart(), g->xStop(), g->yStart(), g->yStop(),
                                   g->zStart(), g->zStop());
 
-        if (!nw)
+        if (!nw) {
+            QApplication::restoreOverrideCursor();
             return 0;
+        }
 
         ((Graph3D *)nw)->copy(g);
         customToolBars((MyWidget *)nw);
@@ -7098,15 +8699,14 @@ MyWidget *ApplicationWindow::clone(MyWidget *w)
             if (w->status() == MyWidget::Maximized)
                 nw->showMaximized();
         } else if (w->inherits("Graph3D")) {
-            ((Graph3D *)nw)->setIgnoreFonts(true);
-            if (w->status() == MyWidget::Maximized) {
-                w->showNormal();
-                w->resize(500, 400);
-                nw->resize(w->size());
+            // the fonts are those of the first plot at its size; a maximized window gets its size later
+            auto *copy = static_cast<Graph3D *>(nw);
+            copy->setIgnoreFonts(true);
+            if (w->status() == MyWidget::Maximized)
                 nw->showMaximized();
-            } else
+            else
                 nw->resize(w->size());
-            ((Graph3D *)nw)->setIgnoreFonts(false);
+            QTimer::singleShot(0, copy, [copy]() { copy->setIgnoreFonts(false); });
         } else {
             nw->resize(w->size());
             nw->showNormal();
@@ -7122,6 +8722,27 @@ MyWidget *ApplicationWindow::clone(MyWidget *w)
 
 void ApplicationWindow::undo()
 {
+    QWidget *fw = QApplication::focusWidget();
+    if (auto *ce = qobject_cast<CodeEdit *>(fw)) {
+        ce->undo();
+        return;
+    }
+    if (auto *te = qobject_cast<QTextEdit *>(fw)) {
+        te->undo();
+        return;
+    }
+    if (auto *pe = qobject_cast<QPlainTextEdit *>(fw)) {
+        pe->undo();
+        return;
+    }
+    if (auto *le = qobject_cast<QLineEdit *>(fw)) {
+        le->undo();
+        return;
+    }
+    if (auto *note = qobject_cast<Note *>(currentWindow())) {
+        note->textWidget()->undo();
+        return;
+    }
     QApplication::setOverrideCursor(QCursor(Qt::WaitCursor));
     d_project->undoStack()->undo();
     QApplication::restoreOverrideCursor();
@@ -7129,6 +8750,27 @@ void ApplicationWindow::undo()
 
 void ApplicationWindow::redo()
 {
+    QWidget *fw = QApplication::focusWidget();
+    if (auto *ce = qobject_cast<CodeEdit *>(fw)) {
+        ce->redo();
+        return;
+    }
+    if (auto *te = qobject_cast<QTextEdit *>(fw)) {
+        te->redo();
+        return;
+    }
+    if (auto *pe = qobject_cast<QPlainTextEdit *>(fw)) {
+        pe->redo();
+        return;
+    }
+    if (auto *le = qobject_cast<QLineEdit *>(fw)) {
+        le->redo();
+        return;
+    }
+    if (auto *note = qobject_cast<Note *>(currentWindow())) {
+        note->textWidget()->redo();
+        return;
+    }
     QApplication::setOverrideCursor(QCursor(Qt::WaitCursor));
     d_project->undoStack()->redo();
     QApplication::restoreOverrideCursor();
@@ -7144,7 +8786,12 @@ bool ApplicationWindow::hidden(MyWidget *window)
 
 void ApplicationWindow::updateWindowStatus(MyWidget *w)
 {
+    if (d_changingFolder)
+        return;
     setListView(w->name(), w->aspect());
+    styleWindowListItem(
+            lv.findItems(w->name(), Qt::MatchExactly | Qt::MatchCaseSensitive).value(0),
+            w->status() == MyWidget::Hidden);
     if (w->status() == MyWidget::Maximized) {
         QList<MyWidget *> windows = current_folder->windowsList();
         foreach (MyWidget *oldMaxWindow, windows) {
@@ -7156,7 +8803,7 @@ void ApplicationWindow::updateWindowStatus(MyWidget *w)
 
 void ApplicationWindow::hideActiveWindow()
 {
-    MyWidget *w = (MyWidget *)d_workspace.activeSubWindow();
+    MyWidget *w = qobject_cast<MyWidget *>(currentWindow());
     if (!w)
         return;
 
@@ -7165,14 +8812,16 @@ void ApplicationWindow::hideActiveWindow()
 
 void ApplicationWindow::hideWindow(MyWidget *w)
 {
-    hiddenWindows.append(w);
+    if (!hiddenWindows.contains(w)) // twice in the list it would stay hidden after it is shown
+        hiddenWindows.append(w);
     w->setHidden();
+    QTimer::singleShot(0, this, SLOT(menusWithoutWindow()));
     emit modified();
 }
 
 void ApplicationWindow::resizeActiveWindow()
 {
-    MyWidget *w = qobject_cast<MyWidget *>(d_workspace.activeSubWindow());
+    MyWidget *w = qobject_cast<MyWidget *>(currentWindow());
     if (!w)
         return;
 
@@ -7189,11 +8838,11 @@ void ApplicationWindow::resizeActiveWindow()
 
 void ApplicationWindow::resizeWindow()
 {
-    MyWidget *w = qobject_cast<MyWidget *>(d_workspace.activeSubWindow());
+    MyWidget *w = qobject_cast<MyWidget *>(currentWindow());
     if (!w)
         return;
 
-    d_workspace.setActiveSubWindow(w);
+    makeActive(w);
 
     ImageDialog *id = new ImageDialog(this);
     id->setAttribute(Qt::WA_DeleteOnClose);
@@ -7208,7 +8857,8 @@ void ApplicationWindow::resizeWindow()
 
 void ApplicationWindow::setWindowGeometry(int x, int y, int w, int h)
 {
-    d_workspace.activeSubWindow()->setGeometry(x, y, w, h);
+    if (auto *win = currentWindow())
+        win->setGeometry(x, y, w, h);
 }
 
 void ApplicationWindow::activateSubWindow()
@@ -7216,8 +8866,8 @@ void ApplicationWindow::activateSubWindow()
     setWindowState(Qt::WindowActive);
     raise();
     show();
-    WindowListItem *it = (WindowListItem *)lv.currentItem();
-    activateSubWindow(it->window());
+    if (auto *it = dynamic_cast<WindowListItem *>(lv.currentItem()))
+        activateSubWindow(it->window());
 }
 
 void ApplicationWindow::activateSubWindow(MyWidget *w)
@@ -7225,16 +8875,18 @@ void ApplicationWindow::activateSubWindow(MyWidget *w)
     if (!w)
         return;
 
+    const bool wasHidden = w->status() == MyWidget::Hidden || hidden(w);
     w->setNormal();
-    d_workspace.setActiveSubWindow(w);
+    makeActive(w);
 
     updateWindowLists(w);
-    emit modified();
+    if (wasHidden) // to look at another window is not a change of the project
+        emit modified();
 }
 
 void ApplicationWindow::maximizeWindow()
 {
-    MyWidget *w = qobject_cast<MyWidget *>(d_workspace.activeSubWindow());
+    MyWidget *w = qobject_cast<MyWidget *>(currentWindow());
     if (!w)
         return;
 
@@ -7245,7 +8897,7 @@ void ApplicationWindow::maximizeWindow()
 
 void ApplicationWindow::minimizeWindow()
 {
-    MyWidget *w = qobject_cast<MyWidget *>(d_workspace.activeSubWindow());
+    MyWidget *w = qobject_cast<MyWidget *>(currentWindow());
     if (!w)
         return;
 
@@ -7270,7 +8922,7 @@ void ApplicationWindow::updateWindowLists(MyWidget *w)
 
 void ApplicationWindow::closeActiveWindow()
 {
-    QWidget *w = (QWidget *)d_workspace.activeSubWindow();
+    QWidget *w = (QWidget *)currentWindow();
     if (w)
         w->close();
 }
@@ -7280,6 +8932,7 @@ void ApplicationWindow::removeWindowFromLists(MyWidget *w)
     if (!w)
         return;
 
+    d_changedWindows.remove(w);
     QString caption = w->name();
     if (w->inherits("Table")) {
         Table *m = (Table *)w;
@@ -7310,21 +8963,24 @@ void ApplicationWindow::closeWindow(MyWidget *window)
     if (!window)
         return;
 
+    if (!window->folder() || !window->folder()->windowsList().contains(window))
+        return; // closed once more before it is deleted
     removeWindowFromLists(window);
     window->folder()->removeWindow(window);
 
     // update list view in project explorer
-    QTreeWidgetItem *it =
-            lv.findItems(window->name(), Qt::MatchExactly | Qt::MatchCaseSensitive).at(0);
-    if (it)
-        lv.takeTopLevelItem(lv.indexOfTopLevelItem(it));
+    // (the window of a folder that is deleted in the list has no line there)
+    for (int i = lv.topLevelItemCount() - 1; i >= 0; --i) {
+        auto *it = dynamic_cast<WindowListItem *>(lv.topLevelItem(i));
+        if (it && it->window() == window)
+            delete it;
+    }
 
-    if (window->inherits("Matrix"))
-        window->setParent(0);
-    else if (window->inherits("Table"))
-        window->setParent(0);
+    if (window->inherits("Matrix") || window->inherits("Table"))
+        window->putAway();
     else
         window->deleteLater();
+    QTimer::singleShot(0, this, SLOT(menusWithoutWindow()));
     emit modified();
 }
 
@@ -7341,43 +8997,55 @@ void ApplicationWindow::windowsMenuAboutToShow()
         return;
 
     windowsMenu->clear();
-    windowsMenu->addAction(tr("&Cascade"), this, SLOT(cascade()));
-    windowsMenu->addAction(tr("&Tile"), &d_workspace, SLOT(tileSubWindows()));
-    windowsMenu->addSeparator();
-    windowsMenu->addAction(actionNextWindow);
-    windowsMenu->addAction(actionPrevWindow);
-    windowsMenu->addSeparator();
-    windowsMenu->addAction(actionRename);
-    windowsMenu->addAction(actionCopyWindow);
-    windowsMenu->addSeparator();
-    windowsMenu->addAction(actionResizeActiveWindow);
-    windowsMenu->addAction(tr("&Hide Window"), this, SLOT(hideActiveWindow()));
-    windowsMenu->addAction(QPixmap(":/close.xpm"), tr("Close &Window"), this,
-                           SLOT(closeActiveWindow()), Qt::CTRL + Qt::Key_W);
-
-    if (n > 0 && n < 10) {
+    if (currentWindow()) { // else only the list of the windows
+        // Cascade and Tile arrange floating windows; tabs fill the whole area, so they do nothing there
+        QAction *cascadeAction = windowsMenu->addAction(tr("&Cascade"), this, SLOT(cascade()));
+        QAction *tileAction = windowsMenu->addAction(tr("&Tile"), &d_workspace, SLOT(tileSubWindows()));
+        cascadeAction->setEnabled(!tabbedWindows);
+        tileAction->setEnabled(!tabbedWindows);
+        if (tabbedWindows) {
+            const QString hint = tr("Not available while windows are shown as tabs");
+            cascadeAction->setToolTip(hint);
+            tileAction->setToolTip(hint);
+        }
+        // position and size of a tab are fixed by the tab view
+        actionResizeActiveWindow->setEnabled(!tabbedWindows);
+        actionResizeActiveWindow->setToolTip(
+                tabbedWindows ? tr("Not available while windows are shown as tabs") : QString());
         windowsMenu->addSeparator();
+        windowsMenu->addAction(actionNextWindow);
+        windowsMenu->addAction(actionPrevWindow);
+        windowsMenu->addSeparator();
+        windowsMenu->addAction(actionRename);
+        windowsMenu->addAction(actionCopyWindow);
+        windowsMenu->addSeparator();
+        windowsMenu->addAction(actionResizeActiveWindow);
+        windowsMenu->addAction(tr("&Hide Window"), this, SLOT(hideActiveWindow()));
+        windowsMenu->addAction(actionCloseWindow);
+        windowsMenu->addSeparator();
+    }
+
+    if (n < 10) {
         for (int i = 0; i < n; ++i) {
             MyWidget *widget = qobject_cast<MyWidget *>(windows.at(i));
             if (!widget)
                 continue;
             QAction *actId =
-                    windowsMenu->addAction(widget->name(), this, SLOT(windowsMenuActivated(bool)));
+                    windowsMenu->addAction(widget->name().replace("&", "&&"), this, SLOT(windowsMenuActivated(bool)));
             actId->setData(i);
             actId->setCheckable(true);
-            actId->setChecked(d_workspace.activeSubWindow() == windows.at(i));
+            actId->setChecked(currentWindow() == windows.at(i));
         }
-    } else if (n >= 10) {
-        windowsMenu->addSeparator();
+    } else {
         for (int i = 0; i < 9; ++i) {
             MyWidget *widget = qobject_cast<MyWidget *>(windows.at(i));
             if (!widget)
                 continue;
             QAction *actId =
-                    windowsMenu->addAction(widget->name(), this, SLOT(windowsMenuActivated(bool)));
+                    windowsMenu->addAction(widget->name().replace("&", "&&"), this, SLOT(windowsMenuActivated(bool)));
             actId->setData(i);
             actId->setCheckable(true);
-            actId->setChecked(d_workspace.activeSubWindow() == windows.at(i));
+            actId->setChecked(currentWindow() == windows.at(i));
         }
         windowsMenu->addSeparator();
         windowsMenu->addAction(tr("More windows..."), this, SLOT(showMoreWindows()));
@@ -7386,14 +9054,14 @@ void ApplicationWindow::windowsMenuAboutToShow()
 
 QMenu *ApplicationWindow::showMarkerPopupMenuImpl()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return nullptr;
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     auto markerMenu = new QMenu(this);
 
     if (g->imageMarkerSelected()) {
-        markerMenu->addAction(QPixmap(":/pixelProfile.xpm"), tr("&View Pixel Line profile"), this,
+        markerMenu->addAction(themeIcon("pixelProfile", ":/pixelProfile.xpm"), tr("&View Pixel Line profile"), this,
                               SLOT(pixelLineProfile()));
         markerMenu->addAction(tr("&Intensity Matrix"), this, SLOT(intensityTable()));
         markerMenu->addSeparator();
@@ -7401,7 +9069,7 @@ QMenu *ApplicationWindow::showMarkerPopupMenuImpl()
 
     markerMenu->addAction(IconLoader::load("edit-cut"), tr("&Cut"), this, SLOT(cutSelection()));
     markerMenu->addAction(IconLoader::load("edit-copy"), tr("&Copy"), this, SLOT(copySelection()));
-    markerMenu->addAction(QPixmap(":/erase.xpm"), tr("&Delete"), this, SLOT(clearSelection()));
+    markerMenu->addAction(themeIcon("erase", ":/erase.xpm"), tr("&Delete"), this, SLOT(clearSelection()));
     markerMenu->addSeparator();
     if (g->arrowMarkerSelected())
         markerMenu->addAction(tr("&Properties..."), this, SLOT(showLineDialog()));
@@ -7432,9 +9100,11 @@ void ApplicationWindow::windowsMenuActivated(bool checked)
     int id = act->data().toInt();
 
     QList<QMdiSubWindow *> windows = d_workspace.subWindowList();
-    MyWidget *w = qobject_cast<MyWidget *>(windows.at(id));
+    MyWidget *w = qobject_cast<MyWidget *>(windows.value(id));
     if (w) {
-        w->showNormal();
+        if (w->isHidden() || w->isMinimized())
+            w->showNormal();
+        d_workspace.setActiveSubWindow(w); // a maximized window stays so
         w->setFocus();
         if (hidden(w)) {
             hiddenWindows.takeAt(hiddenWindows.indexOf(w));
@@ -7451,14 +9121,11 @@ void ApplicationWindow::newProject()
     ed->applyUserSettings();
     ed->newTable();
 
-    if (this->isMaximized())
-        ed->showMaximized();
-    else
-        ed->show();
+    ed->showPainted(isMaximized());
 
     ed->savedProject();
 
-    this->close();
+    closeAfter(ed);
 }
 
 void ApplicationWindow::savedProject()
@@ -7466,20 +9133,40 @@ void ApplicationWindow::savedProject()
     actionSaveProject->setEnabled(false);
     saved = true;
     d_project->undoStack()->clear();
+    d_changedWindows.clear();
+    for (int i = 0; i < lv.topLevelItemCount(); i++)
+        lv.topLevelItem(i)->setText(5, QString());
+}
+
+void ApplicationWindow::markWindowChanged(MyWidget *w)
+{
+    if (!w)
+        return;
+    d_changedWindows.insert(w);
+    for (int i = 0; i < lv.topLevelItemCount(); i++) {
+        WindowListItem *it = dynamic_cast<WindowListItem *>(lv.topLevelItem(i));
+        if (it && it->window() == w)
+            it->setText(5, QString::fromUtf8("\u25CF")); // a dot
+    }
 }
 
 void ApplicationWindow::modifiedProject()
 {
+    if (d_changingFolder)
+        return;
     actionSaveProject->setEnabled(true);
     saved = false;
 }
 
 void ApplicationWindow::modifiedProject(MyWidget *w)
 {
+    if (d_changingFolder)
+        return;
     modifiedProject();
 
     actionUndo->setEnabled(true);
     lastModified = w;
+    markWindowChanged(w);
 }
 
 void ApplicationWindow::timerEvent(QTimerEvent *e)
@@ -7499,12 +9186,22 @@ void ApplicationWindow::dropEvent(QDropEvent *e)
         foreach (QUrl url, urls) {
             QString fileName = url.toLocalFile();
             QFileInfo fileInfo(fileName);
-            QString ext = fileInfo.completeSuffix().toLower();
+            QString ext = fileInfo.suffix().toLower(); // "run.1.csv" is a csv
+            if (ext == "gz" || ext == "gz~")
+                ext = QFileInfo(fileInfo.completeBaseName()).suffix().toLower() + "." + ext;
 
             if (ext == "sciprj" || ext == "sciprj~" || ext == "sciprj.gz" || ext == "sciprj.gz~"
-                || ext == "opj" || ext == "qti" || ext == "qti.gz" || ext == "ogm" || ext == "ogw"
+                || ext == "opj" || ext == "qti" || ext == "qti~" || ext == "qti.gz" || ext == "qti.gz~" || ext == "ogm" || ext == "ogw"
                 || ext == "ogg" || ext == "org") {
-                open(fileName);
+                if (isCurrentFile(fileName))
+                    continue; // it is here: not a second window with the same file
+                const bool unused = projectname == "untitled" && saved;
+                ApplicationWindow *a = open(fileName);
+                // an unused window would stay under the new one; not at once: the drop is not finished
+                if (a && a != this && unused)
+                    closeAfter(a);
+            } else if (fileName.endsWith(".ipynb", Qt::CaseInsensitive)) {
+                openNotebook(fileName);
             } else if (ext == "csv" || ext == "dat" || ext == "txt" || ext == "tsv") {
                 asciiFiles << fileName;
             } else if (ext == "bmp" || ext == "bw" || ext == "eps" || ext == "epsf" || ext == "epsi"
@@ -7520,9 +9217,17 @@ void ApplicationWindow::dropEvent(QDropEvent *e)
             }
         }
         if (!asciiFiles.isEmpty()) {
-            importASCII(asciiFiles, ImportASCIIDialog::NewTables, columnSeparator, ignoredLines,
-                        renameColumns, strip_spaces, simplify_spaces, d_convert_to_numeric,
-                        d_ASCII_import_locale);
+            // after the drop is finished: the dialog must not block the program the files come from
+            QTimer::singleShot(0, this, [this, asciiFiles]() {
+                ImportPreviewDialog dlg(asciiFiles, this);
+                if (dlg.exec() != QDialog::Accepted)
+                    return;
+                const TextFormat f = dlg.format();
+                d_refused_numbers.clear();
+                importASCII(asciiFiles, ImportASCIIDialog::NewTables, f.separator, f.ignoredLines, f.header, true,
+                            f.simplify, true, f.locale());
+                showRefusedNumbers();
+            });
         }
     }
 }
@@ -7538,12 +9243,19 @@ void ApplicationWindow::dragEnterEvent(QDragEnterEvent *e)
 
 void ApplicationWindow::closeEvent(QCloseEvent *ce)
 {
+#ifdef SCRIPTING_PYTHON
+    if (!pluginEvent("before_close")) {
+        ce->ignore();
+        return;
+    }
+#endif
     if (!saved) {
-        QString s = tr("Save changes to project: <p><b> %1 </b> ?").arg(projectname);
+        QString s = tr("Save changes to project: <p><b> %1 </b> ?")
+                           .arg(projectname == "untitled" ? tr("untitled") : projectname);
         switch (QMessageBox::information(this, tr("SciDAVis"), s, tr("Yes"), tr("No"), tr("Cancel"),
                                          0, 2)) {
         case 0:
-            if (!saveProject()) {
+            if (!saveProject()) { // cancelled or not written
                 ce->ignore();
                 break;
             }
@@ -7552,12 +9264,12 @@ void ApplicationWindow::closeEvent(QCloseEvent *ce)
             break;
 
         case 1:
-        default:
             saveSettings(); // the recent projects must be saved
             ce->accept();
             break;
 
         case 2:
+        default: // closed in another way: nothing is lost
             ce->ignore();
             break;
         }
@@ -7570,6 +9282,10 @@ void ApplicationWindow::closeEvent(QCloseEvent *ce)
 void ApplicationWindow::customEvent(QEvent *e)
 {
     if (e->type() == SCRIPTING_CHANGE_EVENT) {
+        if (consoleScript) {
+            consoleScript->release(); // the change may come from a command of the console itself
+            consoleScript = nullptr;
+        }
         scriptingChangeEvent((ScriptingChangeEvent *)e);
         // If the event is triggered by setScriptingLang(), the connections are already made
         // (for messages emitted during initialization). However, it's good programming practice not
@@ -7585,30 +9301,80 @@ void ApplicationWindow::customEvent(QEvent *e)
 
 void ApplicationWindow::deleteSelectedItems()
 {
-    if (folders.hasFocus()
-        && folders.currentItem()
-                != folders.topLevelItem(
-                        0)) { // we never allow the user to delete the project folder item
-        deleteFolder();
+    // hasFocus() is not enough: the program may be just coming back from a question
+    auto focused = [](QWidget &view) { return view.hasFocus() || view.window()->focusWidget() == &view; };
+    if (focused(folders)) {
+        // we never allow the user to delete the project folder item
+        if (folders.currentItem() && folders.currentItem() != folders.topLevelItem(0))
+            deleteFolder();
         return;
     }
+    const bool inList = focused(lv);
 
-    QList<QTreeWidgetItem *> lst;
-    for (QTreeWidgetItemIterator it(&lv); *it; it++) {
-        if ((*it)->isSelected())
-            lst.append((*it));
+    // The lines go away together with their windows: the objects are taken first.
+    QList<QPointer<MyWidget>> windows;
+    QList<QPointer<Folder>> subfolders;
+    for (QTreeWidgetItem *item : lv.selectedItems()) {
+        if (item->type() == FolderListItem::FolderType)
+            subfolders << ((FolderListItem *)item)->folder();
+        else if (item->type() == WindowListItem::WindowType)
+            windows << ((WindowListItem *)item)->window();
+        else if (QMdiSubWindow *w = d_pluginItems.value(item))
+            QTimer::singleShot(0, w, [w]() { w->close(); }); // not now: the item belongs to the list
     }
+
+    // one question for all of them
+    const int count = windows.size() + subfolders.size();
+    const bool several = count > 1;
+    if (several
+        && QMessageBox::question(this, tr("SciDAVis"),
+                                 tr("Delete the selected objects (%1)? A folder is deleted with all "
+                                    "its windows.")
+                                         .arg(count),
+                                 QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
+                != QMessageBox::Yes)
+        return;
 
     folders.blockSignals(true);
-    for (auto item : lst) {
-        if (item->type() == FolderListItem::FolderType) {
-            Folder *f = ((FolderListItem *)item)->folder();
-            if (deleteFolder(f))
-                delete item;
-        } else
-            ((WindowListItem *)item)->window()->close();
+    if (several) // one Undo gives all the tables back
+        d_project->beginMacro(tr("&Delete Selection").remove('&'));
+    for (const auto &w : windows) {
+        if (!w)
+            continue;
+        const bool ask = w->asksOnClose();
+        if (several)
+            w->askOnCloseEvent(false);
+        w->close();
+        if (w)
+            w->askOnCloseEvent(ask); // it may come back with Undo
     }
+    for (const auto &f : subfolders) {
+        if (!f)
+            continue;
+        Folder *const gone = f;
+        const bool ask = confirmCloseFolder;
+        confirmCloseFolder = ask && !several;
+        const bool deleted = deleteFolder(gone);
+        confirmCloseFolder = ask;
+        if (!deleted)
+            continue;
+        for (int i = lv.topLevelItemCount() - 1; i >= 0; --i) {
+            auto *item = dynamic_cast<FolderListItem *>(lv.topLevelItem(i));
+            if (item && item->folder() == gone)
+                delete item;
+        }
+        emit modified();
+    }
+    if (several)
+        d_project->endMacro();
     folders.blockSignals(false);
+    if (inList) { // another Del must not go to the cells of the next window or to the tree of folders
+        lv.setFocus();
+        QTimer::singleShot(0, &lv, [this]() { // the main window is active again after the question
+            if (!QApplication::activeModalWidget())
+                lv.setFocus();
+        });
+    }
 }
 
 QMenu *ApplicationWindow::showListViewSelectionMenuImpl()
@@ -7629,7 +9395,7 @@ QMenu *ApplicationWindow::showListViewPopupMenuImpl()
     window->addAction(actionNewGraph);
     window->addAction(actionNewFunctionPlot);
     window->addAction(actionNewSurfacePlot);
-    cm->addAction(QPixmap(":/newfolder.xpm"), tr("New F&older"), this, SLOT(addFolder()),
+    cm->addAction(themeIcon("newfolder", ":/newfolder.xpm"), tr("New F&older"), this, SLOT(addFolder()),
                   Qt::Key_F7);
     cm->addSeparator();
     cm->addAction(tr("Auto &Column Width"), &lv, SLOT(adjustColumns()));
@@ -7662,7 +9428,8 @@ QMenu *ApplicationWindow::showWindowPopupMenuImpl(QTreeWidgetItem *it)
     }
 
     if (auto fl = dynamic_cast<FolderListItem *>(it)) {
-        current_folder = fl->folder();
+        // the folder is not opened: the commands of the menu get it, current_folder stays the one on
+        // the screen (it was changed here, and then a click on this folder opened nothing)
         return showFolderPopupMenuImpl(fl, false);
     }
 
@@ -7716,12 +9483,12 @@ QStringList ApplicationWindow::dependingPlots(const QString &name)
             foreach (QWidget *widget, lst) {
                 Graph *g = (Graph *)widget;
                 onPlot = g->curvesList();
-                onPlot = onPlot.filter(QRegExp("^" + name + "_.*"));
-                if (onPlot.count() > 0 && !plots.contains(w->name()))
-                    plots << w->name();
+                for (const QString &curve : onPlot)
+                    if (tableNameOf(curve) == name && !plots.contains(w->name()))
+                        plots << w->name();
             }
         } else if (w->inherits("Graph3D")) {
-            if ((((Graph3D *)w)->formula()).contains(name, Qt::CaseSensitive)
+            if (((Graph3D *)w)->getTable() && ((Graph3D *)w)->getTable()->name() == name
                 && !plots.contains(w->name()))
                 plots << w->name();
         }
@@ -7738,13 +9505,9 @@ QStringList ApplicationWindow::multilayerDependencies(MyWidget *w)
         Graph *ag = (Graph *)graphsList.at(i);
         QStringList onPlot = ag->curvesList();
         for (int j = 0; j < onPlot.count(); j++) {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
-            QStringList tl = onPlot[j].split("_", Qt::SkipEmptyParts);
-#else
-            QStringList tl = onPlot[j].split("_", QString::SkipEmptyParts);
-#endif
-            if (!tables.contains(tl[0]))
-                tables << tl[0];
+            const QString name = tableNameOf(onPlot[j]);
+            if (!tables.contains(name) && window(name)) // a function depends on no table
+                tables << name;
         }
     }
     return tables;
@@ -7752,16 +9515,17 @@ QStringList ApplicationWindow::multilayerDependencies(MyWidget *w)
 
 void ApplicationWindow::showGraphContextMenu()
 {
-    QWidget *w = (QWidget *)d_workspace.activeSubWindow();
+    QWidget *w = (QWidget *)currentWindow();
     if (!w)
         return;
 
     if (w->inherits("MultiLayer")) {
         MultiLayer *plot = (MultiLayer *)w;
         QMenu cm(this);
-        QMenu *calcul = cm.addMenu(tr("Anal&yze"));
-
         Graph *ag = (Graph *)plot->activeGraph();
+        if (!ag)
+            return;
+        QMenu *calcul = ag->isPiePlot() ? nullptr : cm.addMenu(tr("Anal&yze"));
         if (ag->isPiePlot())
             cm.addAction(tr("Re&move Pie Curve"), ag, SLOT(removePie()));
         else {
@@ -7796,6 +9560,7 @@ void ApplicationWindow::showGraphContextMenu()
             calcul->addAction(actionInterpolate);
             calcul->addAction(actionFFT);
             calcul->addSeparator();
+            addPluginActions(calcul);
             calcul->addAction(actionFitLinear);
             calcul->addAction(actionShowFitPolynomDialog);
             calcul->addSeparator();
@@ -7845,23 +9610,23 @@ void ApplicationWindow::showGraphContextMenu()
         exports->addAction(tr("&Window"), this, SLOT(exportGraph()));
 
         QMenu *prints = cm.addMenu(tr("&Print"));
-        prints->setIcon(QPixmap(":/fileprint.xpm"));
+        prints->setIcon(themeIcon("fileprint", ":/fileprint.xpm"));
         prints->addAction(tr("&Layer"), plot, SLOT(printActiveLayer()));
         prints->addAction(tr("&Window"), plot, SLOT(print()));
 
         cm.addSeparator();
-        cm.addAction(QPixmap(":/resize.xpm"), tr("&Geometry..."), plot,
+        cm.addAction(themeIcon("resize", ":/resize.xpm"), tr("&Geometry..."), plot,
                      SIGNAL(showGeometryDialog()));
         cm.addAction(tr("P&roperties..."), this, SLOT(showGeneralPlotDialog()));
         cm.addSeparator();
-        cm.addAction(QPixmap(":/close.xpm"), tr("&Delete Layer"), plot, SLOT(confirmRemoveLayer()));
+        cm.addAction(themeIcon("close", ":/close.xpm"), tr("&Delete Layer"), plot, SLOT(confirmRemoveLayer()));
         cm.exec(QCursor::pos());
     }
 }
 
 void ApplicationWindow::showLayerButtonContextMenu()
 {
-    QWidget *w = (QWidget *)d_workspace.activeSubWindow();
+    QWidget *w = (QWidget *)currentWindow();
     if (!w)
         return;
 
@@ -7911,6 +9676,7 @@ void ApplicationWindow::showLayerButtonContextMenu()
             calcul->addAction(actionInterpolate);
             calcul->addAction(actionFFT);
             calcul->addSeparator();
+            addPluginActions(calcul);
             calcul->addAction(actionFitLinear);
             calcul->addAction(actionShowFitPolynomDialog);
             calcul->addSeparator();
@@ -7961,23 +9727,23 @@ void ApplicationWindow::showLayerButtonContextMenu()
         exports->addAction(tr("&Window"), this, SLOT(exportGraph()));
 
         QMenu *prints = cm.addMenu(tr("&Print"));
-        prints->setIcon(QPixmap(":/fileprint.xpm"));
+        prints->setIcon(themeIcon("fileprint", ":/fileprint.xpm"));
         prints->addAction(tr("&Layer"), plot, SLOT(printActiveLayer()));
         prints->addAction(tr("&Window"), plot, SLOT(print()));
 
         cm.addSeparator();
-        cm.addAction(QPixmap(":/resize.xpm"), tr("&Geometry..."), plot,
+        cm.addAction(themeIcon("resize", ":/resize.xpm"), tr("&Geometry..."), plot,
                      SIGNAL(showGeometryDialog()));
         cm.addAction(tr("P&roperties..."), this, SLOT(showGeneralPlotDialog()));
         cm.addSeparator();
-        cm.addAction(QPixmap(":/close.xpm"), tr("&Delete Layer"), plot, SLOT(confirmRemoveLayer()));
+        cm.addAction(themeIcon("close", ":/close.xpm"), tr("&Delete Layer"), plot, SLOT(confirmRemoveLayer()));
         cm.exec(QCursor::pos());
     }
 }
 
 void ApplicationWindow::showWindowContextMenu()
 {
-    QWidget *w = (QWidget *)d_workspace.activeSubWindow();
+    QWidget *w = (QWidget *)currentWindow();
     if (!w)
         return;
 
@@ -8021,7 +9787,7 @@ void ApplicationWindow::showWindowContextMenu()
                 cm.addAction(tr("Choose &Matrix..."), this, SLOT(change3DMatrix()));
             else if (g->userFunction())
                 cm.addAction(actionEditSurfacePlot);
-            cm.addAction(QPixmap(":/erase.xpm"), tr("C&lear"), g, SLOT(clearData()));
+            cm.addAction(themeIcon("erase", ":/erase.xpm"), tr("C&lear"), g, SLOT(clearData()));
         }
 
         cm.addSeparator();
@@ -8042,78 +9808,68 @@ void ApplicationWindow::showWindowContextMenu()
         cm.addAction(tr("&Insert Row"), t, SLOT(insertRow()));
         cm.addAction(tr("&Insert Column"), t, SLOT(insertColumn()));
         if (t->rowsSelected()) {
-            cm.addAction(QPixmap(":/close.xpm"), tr("&Delete Rows"), t, SLOT(deleteSelectedRows()));
+            cm.addAction(themeIcon("close", ":/close.xpm"), tr("&Delete Rows"), t, SLOT(deleteSelectedRows()));
         } else if (t->columnsSelected()) {
-            cm.addAction(QPixmap(":/close.xpm"), tr("&Delete Columns"), t,
+            cm.addAction(themeIcon("close", ":/close.xpm"), tr("&Delete Columns"), t,
                          SLOT(deleteSelectedColumns()));
         }
-        cm.addAction(QPixmap(":/erase.xpm"), tr("Clea&r"), t, SLOT(clearSelection()));
+        cm.addAction(themeIcon("erase", ":/erase.xpm"), tr("Clea&r"), t, SLOT(clearSelection()));
     }
     cm.exec(QCursor::pos());
 }
 
 void ApplicationWindow::showWindowTitleBarMenu()
 {
-    if (!qobject_cast<MyWidget *>(d_workspace.activeSubWindow()))
+    if (!qobject_cast<MyWidget *>(currentWindow()))
         return;
 
-    showWindowMenu(qobject_cast<MyWidget *>(d_workspace.activeSubWindow()));
+    showWindowMenu(qobject_cast<MyWidget *>(currentWindow()));
 }
 
 void ApplicationWindow::chooseHelpFolder()
 {
-// TODO: move all paths & location handling to anothor class
-#if defined(Q_OS_WIN)
-    const QString locateDefaultHelp =
-            qApp->applicationDirPath() + QDir::toNativeSeparators("/manual/index.html");
-#else
-    const QString locateDefaultHelp =
-            QDir::toNativeSeparators("/usr/share/doc/scidavis/manual/index.html");
-#endif
-    if (QFile(locateDefaultHelp).exists()) {
-        helpFilePath = locateDefaultHelp;
-    } else {
-        const QString dir = QFileDialog::getExistingDirectory(
-                this, tr("Choose the location of the SciDAVis help folder!"),
-                qApp->applicationDirPath());
+    const QString startDir = QFileInfo::exists(helpFilePath)
+            ? QFileInfo(helpFilePath).absolutePath()
+            : qApp->applicationDirPath();
+    const QString dir = QFileDialog::getExistingDirectory(
+            this, tr("Choose the location of the SciDAVis help folder!"), startDir);
 
-        if (!dir.isEmpty()) {
-            const QFile helpFile(dir + QDir::toNativeSeparators("/index.html"));
-            // TODO: Probably some kind of validity check to make sure that the
-            // index.html file belongs to sciDavis
-            if (!helpFile.exists()) {
-                QMessageBox::information(
-                        this, tr("index.html File Not Found!"),
-                        tr("There is no file called <b>index.html</b> in this folder."
-                           "<br>Please choose another folder!"));
-            } else {
-                helpFilePath = dir + QDir::toNativeSeparators("/index.html");
-            }
+    if (!dir.isEmpty()) {
+        const QFile helpFile(dir + QDir::toNativeSeparators("/index.html"));
+        if (!helpFile.exists()) {
+            QMessageBox::information(
+                    this, tr("index.html File Not Found!"),
+                    tr("There is no file called <b>index.html</b> in this folder."
+                       "<br>Please choose another folder!"));
+        } else {
+            helpFilePath = dir + QDir::toNativeSeparators("/index.html");
+            auto &settings = getSettings();
+            settings.beginGroup("/Paths");
+            settings.setValue("/HelpFile", helpFilePath);
+            settings.endGroup();
         }
     }
 }
 
 void ApplicationWindow::showHelp()
 {
-    QFile helpFile(helpFilePath);
-    if (!helpFile.exists()) {
+    if (!QFile::exists(helpFilePath)) { // the handbook next to the program (portable build)
+        const QString local = qApp->applicationDirPath() + "/manual/index.html";
+        if (QFile::exists(local))
+            helpFilePath = local;
+    }
+    if (!QFile::exists(helpFilePath)) {
         QMessageBox::information(
                 this, tr("Help Files Not Found!"),
                 tr("Please indicate the location of the help file!") + "<br>"
                         + tr("The manual can be downloaded from the following internet address:")
                         + "<p><a href = \"" MANUAL_URI "\">" MANUAL_URI "</a></p>");
         chooseHelpFolder();
-#ifdef Q_OS_MAC
-        QSettings settings(QSettings::IniFormat, QSettings::UserScope, "SciDAVis", "SciDAVis");
-#else
-        QSettings settings(QSettings::NativeFormat, QSettings::UserScope, "SciDAVis", "SciDAVis");
-#endif
-        settings.beginGroup("/Paths");
-        settings.setValue("/HelpFile", helpFilePath);
-        settings.endGroup();
+        if (!QFile::exists(helpFilePath))
+            return;
     }
 
-    if (!QDesktopServices::openUrl(QUrl(helpFilePath))) {
+    if (!QDesktopServices::openUrl(QUrl::fromLocalFile(helpFilePath))) {
         QMessageBox::information(this, tr("unable to open index.html!"),
                                  tr("<b>index.html</b> file cannot be opened"));
     }
@@ -8140,10 +9896,10 @@ void ApplicationWindow::showPlotWizard()
 
 void ApplicationWindow::setCurveFullRange()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     if (!g)
         return;
 
@@ -8153,10 +9909,10 @@ void ApplicationWindow::setCurveFullRange()
 
 void ApplicationWindow::showCurveRangeDialog()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     if (!g)
         return;
 
@@ -8178,10 +9934,10 @@ CurveRangeDialog *ApplicationWindow::showCurveRangeDialog(Graph *g, int curve)
 
 void ApplicationWindow::showFunctionDialog()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     if (!g)
         return;
 
@@ -8215,7 +9971,7 @@ FunctionDialog *ApplicationWindow::functionDialog()
 
 void ApplicationWindow::addFunctionCurve()
 {
-    QWidget *w = d_workspace.activeSubWindow();
+    QWidget *w = currentWindow();
     if (!w || !w->inherits("MultiLayer"))
         return;
 
@@ -8314,128 +10070,128 @@ void ApplicationWindow::clearSurfaceFunctionsList()
 
 void ApplicationWindow::setFramed3DPlot()
 {
-    if (d_workspace.activeSubWindow() && d_workspace.activeSubWindow()->inherits("Graph3D")) {
-        ((Graph3D *)d_workspace.activeSubWindow())->setFramed();
+    if (currentWindow() && currentWindow()->inherits("Graph3D")) {
+        ((Graph3D *)currentWindow())->setFramed();
         actionShowAxisDialog->setEnabled(true);
     }
 }
 
 void ApplicationWindow::setBoxed3DPlot()
 {
-    if (d_workspace.activeSubWindow() && d_workspace.activeSubWindow()->inherits("Graph3D")) {
-        ((Graph3D *)d_workspace.activeSubWindow())->setBoxed();
+    if (currentWindow() && currentWindow()->inherits("Graph3D")) {
+        ((Graph3D *)currentWindow())->setBoxed();
         actionShowAxisDialog->setEnabled(true);
     }
 }
 
 void ApplicationWindow::removeAxes3DPlot()
 {
-    if (d_workspace.activeSubWindow() && d_workspace.activeSubWindow()->inherits("Graph3D")) {
-        ((Graph3D *)d_workspace.activeSubWindow())->setNoAxes();
+    if (currentWindow() && currentWindow()->inherits("Graph3D")) {
+        ((Graph3D *)currentWindow())->setNoAxes();
         actionShowAxisDialog->setEnabled(false);
     }
 }
 
 void ApplicationWindow::removeGrid3DPlot()
 {
-    if (d_workspace.activeSubWindow() && d_workspace.activeSubWindow()->inherits("Graph3D"))
-        ((Graph3D *)d_workspace.activeSubWindow())->setNoGrid();
+    if (currentWindow() && currentWindow()->inherits("Graph3D"))
+        ((Graph3D *)currentWindow())->setNoGrid();
 }
 
 void ApplicationWindow::setHiddenLineGrid3DPlot()
 {
-    if (d_workspace.activeSubWindow() && d_workspace.activeSubWindow()->inherits("Graph3D"))
-        ((Graph3D *)d_workspace.activeSubWindow())->setHiddenLineGrid();
+    if (currentWindow() && currentWindow()->inherits("Graph3D"))
+        ((Graph3D *)currentWindow())->setHiddenLineGrid();
 }
 
 void ApplicationWindow::setPoints3DPlot()
 {
-    if (d_workspace.activeSubWindow() && d_workspace.activeSubWindow()->inherits("Graph3D"))
-        ((Graph3D *)d_workspace.activeSubWindow())->setPointsMesh();
+    if (currentWindow() && currentWindow()->inherits("Graph3D"))
+        ((Graph3D *)currentWindow())->setPointsMesh();
 }
 
 void ApplicationWindow::setCones3DPlot()
 {
-    if (d_workspace.activeSubWindow() && d_workspace.activeSubWindow()->inherits("Graph3D"))
-        ((Graph3D *)d_workspace.activeSubWindow())->setConesMesh();
+    if (currentWindow() && currentWindow()->inherits("Graph3D"))
+        ((Graph3D *)currentWindow())->setConesMesh();
 }
 
 void ApplicationWindow::setCrosses3DPlot()
 {
-    if (d_workspace.activeSubWindow() && d_workspace.activeSubWindow()->inherits("Graph3D"))
-        ((Graph3D *)d_workspace.activeSubWindow())->setCrossMesh();
+    if (currentWindow() && currentWindow()->inherits("Graph3D"))
+        ((Graph3D *)currentWindow())->setCrossMesh();
 }
 
 void ApplicationWindow::setBars3DPlot()
 {
-    if (d_workspace.activeSubWindow() && d_workspace.activeSubWindow()->inherits("Graph3D"))
-        ((Graph3D *)d_workspace.activeSubWindow())->setBarsPlot();
+    if (currentWindow() && currentWindow()->inherits("Graph3D"))
+        ((Graph3D *)currentWindow())->setBarsPlot();
 }
 
 void ApplicationWindow::setLineGrid3DPlot()
 {
-    if (d_workspace.activeSubWindow() && d_workspace.activeSubWindow()->inherits("Graph3D"))
-        ((Graph3D *)d_workspace.activeSubWindow())->setLineGrid();
+    if (currentWindow() && currentWindow()->inherits("Graph3D"))
+        ((Graph3D *)currentWindow())->setLineGrid();
 }
 
 void ApplicationWindow::setFilledMesh3DPlot()
 {
-    if (d_workspace.activeSubWindow() && d_workspace.activeSubWindow()->inherits("Graph3D"))
-        ((Graph3D *)d_workspace.activeSubWindow())->setFilledMesh();
+    if (currentWindow() && currentWindow()->inherits("Graph3D"))
+        ((Graph3D *)currentWindow())->setFilledMesh();
 }
 
 void ApplicationWindow::setFloorData3DPlot()
 {
-    if (d_workspace.activeSubWindow() && d_workspace.activeSubWindow()->inherits("Graph3D"))
-        ((Graph3D *)d_workspace.activeSubWindow())->setFloorData();
+    if (currentWindow() && currentWindow()->inherits("Graph3D"))
+        ((Graph3D *)currentWindow())->setFloorData();
 }
 
 void ApplicationWindow::setFloorIso3DPlot()
 {
-    if (d_workspace.activeSubWindow() && d_workspace.activeSubWindow()->inherits("Graph3D"))
-        ((Graph3D *)d_workspace.activeSubWindow())->setFloorIsolines();
+    if (currentWindow() && currentWindow()->inherits("Graph3D"))
+        ((Graph3D *)currentWindow())->setFloorIsolines();
 }
 
 void ApplicationWindow::setEmptyFloor3DPlot()
 {
-    if (d_workspace.activeSubWindow() && d_workspace.activeSubWindow()->inherits("Graph3D"))
-        ((Graph3D *)d_workspace.activeSubWindow())->setEmptyFloor();
+    if (currentWindow() && currentWindow()->inherits("Graph3D"))
+        ((Graph3D *)currentWindow())->setEmptyFloor();
 }
 
 void ApplicationWindow::setFrontGrid3DPlot(bool on)
 {
-    if (d_workspace.activeSubWindow() && d_workspace.activeSubWindow()->inherits("Graph3D"))
-        ((Graph3D *)d_workspace.activeSubWindow())->setFrontGrid(on);
+    if (currentWindow() && currentWindow()->inherits("Graph3D"))
+        ((Graph3D *)currentWindow())->setFrontGrid(on);
 }
 
 void ApplicationWindow::setBackGrid3DPlot(bool on)
 {
-    if (d_workspace.activeSubWindow() && d_workspace.activeSubWindow()->inherits("Graph3D"))
-        ((Graph3D *)d_workspace.activeSubWindow())->setBackGrid(on);
+    if (currentWindow() && currentWindow()->inherits("Graph3D"))
+        ((Graph3D *)currentWindow())->setBackGrid(on);
 }
 
 void ApplicationWindow::setFloorGrid3DPlot(bool on)
 {
-    if (d_workspace.activeSubWindow() && d_workspace.activeSubWindow()->inherits("Graph3D"))
-        ((Graph3D *)d_workspace.activeSubWindow())->setFloorGrid(on);
+    if (currentWindow() && currentWindow()->inherits("Graph3D"))
+        ((Graph3D *)currentWindow())->setFloorGrid(on);
 }
 
 void ApplicationWindow::setCeilGrid3DPlot(bool on)
 {
-    if (d_workspace.activeSubWindow() && d_workspace.activeSubWindow()->inherits("Graph3D"))
-        ((Graph3D *)d_workspace.activeSubWindow())->setCeilGrid(on);
+    if (currentWindow() && currentWindow()->inherits("Graph3D"))
+        ((Graph3D *)currentWindow())->setCeilGrid(on);
 }
 
 void ApplicationWindow::setRightGrid3DPlot(bool on)
 {
-    if (d_workspace.activeSubWindow() && d_workspace.activeSubWindow()->inherits("Graph3D"))
-        ((Graph3D *)d_workspace.activeSubWindow())->setRightGrid(on);
+    if (currentWindow() && currentWindow()->inherits("Graph3D"))
+        ((Graph3D *)currentWindow())->setRightGrid(on);
 }
 
 void ApplicationWindow::setLeftGrid3DPlot(bool on)
 {
-    if (d_workspace.activeSubWindow() && d_workspace.activeSubWindow()->inherits("Graph3D"))
-        ((Graph3D *)d_workspace.activeSubWindow())->setLeftGrid(on);
+    if (currentWindow() && currentWindow()->inherits("Graph3D"))
+        ((Graph3D *)currentWindow())->setLeftGrid(on);
 }
 
 void ApplicationWindow::pickPlotStyle(QAction *action)
@@ -8669,15 +10425,15 @@ void ApplicationWindow::initPlot3DToolBar()
 
     coord = new QActionGroup(this);
     Box = new QAction(coord);
-    Box->setIcon(QIcon(QPixmap(":/box.xpm")));
+    Box->setIcon(themeIcon("box", ":/box.xpm"));
     Box->setCheckable(true);
 
     Frame = new QAction(coord);
-    Frame->setIcon(QIcon(QPixmap(":/free_axes.xpm")));
+    Frame->setIcon(themeIcon("free_axes", ":/free_axes.xpm"));
     Frame->setCheckable(true);
 
     None = new QAction(coord);
-    None->setIcon(QIcon(QPixmap(":/no_axes.xpm")));
+    None->setIcon(themeIcon("no_axes", ":/no_axes.xpm"));
     None->setCheckable(true);
 
     graph_3D_tools->addAction(Frame);
@@ -8693,22 +10449,22 @@ void ApplicationWindow::initPlot3DToolBar()
     grids->setExclusive(false);
     front = new QAction(grids);
     front->setCheckable(true);
-    front->setIcon(QIcon(QPixmap(":/frontGrid.xpm")));
+    front->setIcon(themeIcon("frontGrid", ":/frontGrid.xpm"));
     back = new QAction(grids);
     back->setCheckable(true);
-    back->setIcon(QIcon(QPixmap(":/backGrid.xpm")));
+    back->setIcon(themeIcon("backGrid", ":/backGrid.xpm"));
     right = new QAction(grids);
     right->setCheckable(true);
-    right->setIcon(QIcon(QPixmap(":/leftGrid.xpm")));
+    right->setIcon(themeIcon("leftGrid", ":/leftGrid.xpm"));
     left = new QAction(grids);
     left->setCheckable(true);
-    left->setIcon(QIcon(QPixmap(":/rightGrid.xpm")));
+    left->setIcon(themeIcon("rightGrid", ":/rightGrid.xpm"));
     ceil = new QAction(grids);
     ceil->setCheckable(true);
-    ceil->setIcon(QIcon(QPixmap(":/ceilGrid.xpm")));
+    ceil->setIcon(themeIcon("ceilGrid", ":/ceilGrid.xpm"));
     floor = new QAction(grids);
     floor->setCheckable(true);
-    floor->setIcon(QIcon(QPixmap(":/floorGrid.xpm")));
+    floor->setIcon(themeIcon("floorGrid", ":/floorGrid.xpm"));
 
     graph_3D_tools->addAction(front);
     graph_3D_tools->addAction(back);
@@ -8721,20 +10477,20 @@ void ApplicationWindow::initPlot3DToolBar()
 
     actionPerspective = new QAction(this);
     actionPerspective->setCheckable(true);
-    actionPerspective->setIcon(QPixmap(":/perspective.xpm"));
+    actionPerspective->setIcon(themeIcon("perspective", ":/perspective.xpm"));
     graph_3D_tools->addAction(actionPerspective);
     actionPerspective->setChecked(!orthogonal3DPlots);
     connect(actionPerspective, SIGNAL(toggled(bool)), this, SLOT(togglePerspective(bool)));
 
     actionResetRotation = new QAction(this);
     actionResetRotation->setCheckable(false);
-    actionResetRotation->setIcon(QPixmap(":/reset_rotation.xpm"));
+    actionResetRotation->setIcon(themeIcon("reset_rotation", ":/reset_rotation.xpm"));
     graph_3D_tools->addAction(actionResetRotation);
     connect(actionResetRotation, SIGNAL(triggered()), this, SLOT(resetRotation()));
 
     actionFitFrame = new QAction(this);
     actionFitFrame->setCheckable(false);
-    actionFitFrame->setIcon(QPixmap(":/fit_frame.xpm"));
+    actionFitFrame->setIcon(themeIcon("fit_frame", ":/fit_frame.xpm"));
     graph_3D_tools->addAction(actionFitFrame);
     connect(actionFitFrame, SIGNAL(triggered()), this, SLOT(fitFrameToLayer()));
 
@@ -8745,33 +10501,33 @@ void ApplicationWindow::initPlot3DToolBar()
     wireframe = new QAction(plotstyle);
     wireframe->setCheckable(true);
     wireframe->setEnabled(true);
-    wireframe->setIcon(QIcon(QPixmap(":/lineMesh.xpm")));
+    wireframe->setIcon(themeIcon("lineMesh", ":/lineMesh.xpm"));
     hiddenline = new QAction(plotstyle);
     hiddenline->setCheckable(true);
     hiddenline->setEnabled(true);
-    hiddenline->setIcon(QIcon(QPixmap(":/grid_only.xpm")));
+    hiddenline->setIcon(themeIcon("grid_only", ":/grid_only.xpm"));
     polygon = new QAction(plotstyle);
     polygon->setCheckable(true);
     polygon->setEnabled(true);
-    polygon->setIcon(QIcon(QPixmap(":/no_grid.xpm")));
+    polygon->setIcon(themeIcon("no_grid", ":/no_grid.xpm"));
     filledmesh = new QAction(plotstyle);
     filledmesh->setCheckable(true);
-    filledmesh->setIcon(QIcon(QPixmap(":/grid_poly.xpm")));
+    filledmesh->setIcon(themeIcon("grid_poly", ":/grid_poly.xpm"));
     pointstyle = new QAction(plotstyle);
     pointstyle->setCheckable(true);
-    pointstyle->setIcon(QIcon(QPixmap(":/pointsMesh.xpm")));
+    pointstyle->setIcon(themeIcon("pointsMesh", ":/pointsMesh.xpm"));
 
     conestyle = new QAction(plotstyle);
     conestyle->setCheckable(true);
-    conestyle->setIcon(QIcon(QPixmap(":/cones.xpm")));
+    conestyle->setIcon(themeIcon("cones", ":/cones.xpm"));
 
     crossHairStyle = new QAction(plotstyle);
     crossHairStyle->setCheckable(true);
-    crossHairStyle->setIcon(QIcon(QPixmap(":/crosses.xpm")));
+    crossHairStyle->setIcon(themeIcon("crosses", ":/crosses.xpm"));
 
     barstyle = new QAction(plotstyle);
     barstyle->setCheckable(true);
-    barstyle->setIcon(QIcon(QPixmap(":/plot_bars.xpm")));
+    barstyle->setIcon(themeIcon("plot_bars", ":/plot_bars.xpm"));
 
     graph_3D_tools->addAction(barstyle);
     graph_3D_tools->addAction(pointstyle);
@@ -8792,13 +10548,13 @@ void ApplicationWindow::initPlot3DToolBar()
     floorstyle = new QActionGroup(this);
     floordata = new QAction(floorstyle);
     floordata->setCheckable(true);
-    floordata->setIcon(QIcon(QPixmap(":/floor.xpm")));
+    floordata->setIcon(themeIcon("floor", ":/floor.xpm"));
     flooriso = new QAction(floorstyle);
     flooriso->setCheckable(true);
-    flooriso->setIcon(QIcon(QPixmap(":/isolines.xpm")));
+    flooriso->setIcon(themeIcon("isolines", ":/isolines.xpm"));
     floornone = new QAction(floorstyle);
     floornone->setCheckable(true);
-    floornone->setIcon(QIcon(QPixmap(":/no_floor.xpm")));
+    floornone->setIcon(themeIcon("no_floor", ":/no_floor.xpm"));
 
     graph_3D_tools->addAction(floordata);
     graph_3D_tools->addAction(flooriso);
@@ -8809,7 +10565,7 @@ void ApplicationWindow::initPlot3DToolBar()
 
     actionAnimate = new QAction(this);
     actionAnimate->setCheckable(true);
-    actionAnimate->setIcon(QPixmap(":/movie.xpm"));
+    actionAnimate->setIcon(themeIcon("movie", ":/movie.xpm"));
     graph_3D_tools->addAction(actionAnimate);
 
     connect(actionAnimate, SIGNAL(toggled(bool)), this, SLOT(toggle3DAnimation(bool)));
@@ -8827,12 +10583,17 @@ void ApplicationWindow::initPlot3DToolBar()
 
 void ApplicationWindow::pixelLineProfile()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     if (!g)
         return;
+
+    if (!dynamic_cast<ImageMarker *>(g->selectedMarkerPtr())) {
+        QMessageBox::warning(this, tr("Warning"), tr("Please select an image first!"));
+        return;
+    }
 
     bool ok;
     int res = QInputDialog::getInt(this, tr("Set the number of pixels to average"),
@@ -8848,10 +10609,10 @@ void ApplicationWindow::pixelLineProfile()
 
 void ApplicationWindow::intensityTable()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     if (g)
         g->showIntensityTable();
 }
@@ -8859,10 +10620,7 @@ void ApplicationWindow::intensityTable()
 Matrix *ApplicationWindow::importImage(const QString &fileName)
 {
     QImage image(fileName);
-    if (image.isNull())
-        return NULL;
-
-    Matrix *m = Matrix::fromImage(image, scriptEnv);
+    Matrix *m = image.isNull() ? NULL : Matrix::fromImage(image, scriptEnv);
     if (!m) {
         QMessageBox::information(0, tr("Error importing image"),
                                  tr("Import of image '%1' failed").arg(fileName));
@@ -8876,10 +10634,10 @@ Matrix *ApplicationWindow::importImage(const QString &fileName)
 
 void ApplicationWindow::autoArrangeLayers()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    MultiLayer *plot = (MultiLayer *)d_workspace.activeSubWindow();
+    MultiLayer *plot = (MultiLayer *)currentWindow();
     plot->setMargins(5, 5, 5, 5);
     plot->setSpacing(5, 5);
     plot->arrangeLayers(true, false);
@@ -8887,10 +10645,10 @@ void ApplicationWindow::autoArrangeLayers()
 
 void ApplicationWindow::addLayer()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    MultiLayer *plot = (MultiLayer *)d_workspace.activeSubWindow();
+    MultiLayer *plot = (MultiLayer *)currentWindow();
     switch (QMessageBox::information(
             this, tr("Guess best origin for the new layer?"),
             tr("Do you want SciDAVis to guess the best position for the new layer?\n Warning: this "
@@ -8913,19 +10671,15 @@ void ApplicationWindow::addLayer()
 
 void ApplicationWindow::deleteLayer()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    ((MultiLayer *)d_workspace.activeSubWindow())->confirmRemoveLayer();
+    ((MultiLayer *)currentWindow())->confirmRemoveLayer();
 }
 
 Note *ApplicationWindow::openNote(ApplicationWindow *app, const QStringList &flist)
 {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
     QStringList lst = flist[0].split("\t", Qt::SkipEmptyParts);
-#else
-    QStringList lst = flist[0].split("\t", QString::SkipEmptyParts);
-#endif
     QString caption = lst[0];
     Note *w = app->newNote(caption);
     if (lst.count() == 2) {
@@ -9023,6 +10777,7 @@ Matrix *ApplicationWindow::openMatrix(ApplicationWindow *app, const QStringList 
         XmlStreamReader reader(xml);
         reader.readNext();
         reader.readNext(); // read the start document
+        const QString savedName = reader.attributes().value("name").toString();
         if (w->d_future_matrix->load(&reader) == false) {
             QString msg_text = reader.errorString();
             QMessageBox::critical(this, tr("Error reading matrix from project file"), msg_text);
@@ -9035,6 +10790,9 @@ Matrix *ApplicationWindow::openMatrix(ApplicationWindow *app, const QStringList 
                 msg_text += str + "\n";
             QMessageBox::warning(this, tr("Project loading partly failed"), msg_text);
         }
+        // as for tables: the maps and surfaces of an appended project belong to its own matrices
+        if (!savedName.isEmpty() && w->name() != savedName)
+            renamedTables << savedName << w->name();
         restoreWindowGeometry(app, w, flist.at(index));
 
         activateSubWindow(w);
@@ -9043,7 +10801,7 @@ Matrix *ApplicationWindow::openMatrix(ApplicationWindow *app, const QStringList 
 }
 
 // TODO: most of this code belongs into Table
-Table *ApplicationWindow::openTable(ApplicationWindow *app, QTextStream &stream)
+Table *ApplicationWindow::openTable(ApplicationWindow *app, QTextStream &stream, const QString &statistics)
 {
     if (app->d_file_version < 0x000200) {
         QStringList flist;
@@ -9145,7 +10903,7 @@ Table *ApplicationWindow::openTable(ApplicationWindow *app, QTextStream &stream)
         QString tmp_string;
         if (tmp_file.open()) {
             QTextStream tmp(&tmp_file);
-            tmp.setCodec(QTextCodec::codecForName("UTF-8"));
+            tmp.setEncoding(QStringConverter::Utf8);
             int read = 0;
             while (length - read >= 1024) {
                 tmp << stream.read(1024);
@@ -9163,9 +10921,19 @@ Table *ApplicationWindow::openTable(ApplicationWindow *app, QTextStream &stream)
         if (tmp_file.isOpen())
             reader.setDevice(&tmp_file);
 
-        Table *w = app->newTable("table", 1, 1);
+        Table *w;
+        if (statistics.isEmpty())
+            w = app->newTable("table", 1, 1);
+        else {
+            auto *st = new TableStatistics(scriptEnv, &d_workspace, nullptr, TableStatistics::StatColumn, {});
+            st->setName("table");
+            d_project->addChild(st->d_future_table);
+            d_newStatistics.append({ st, statistics });
+            w = st;
+        }
         reader.readNext();
         reader.readNext(); // read the start document
+        const QString savedName = reader.attributes().value("name").toString();
         if (w->d_future_table->load(&reader) == false) {
             QString msg_text = reader.errorString();
             QMessageBox::critical(this, tr("Error reading table from project file"), msg_text);
@@ -9178,7 +10946,10 @@ Table *ApplicationWindow::openTable(ApplicationWindow *app, QTextStream &stream)
                 msg_text += str + "\n";
             QMessageBox::warning(this, tr("Project loading partly failed"), msg_text);
         }
-        w->setBirthDate(QLocale().toString(w->d_future_table->creationTime()));
+        // a project that is appended can have the names that are here already: its graphs belong to its tables
+        if (!savedName.isEmpty() && w->name() != savedName)
+            renamedTables << savedName << w->name();
+        w->setBirthDate(QLocale(appLanguage).toString(w->d_future_table->creationTime(), QLocale::ShortFormat));
 
         s = stream.readLine();
         restoreWindowGeometry(app, w, s);
@@ -9190,7 +10961,47 @@ Table *ApplicationWindow::openTable(ApplicationWindow *app, QTextStream &stream)
     }
 }
 
-TableStatistics *ApplicationWindow::openTableStatistics(const QStringList &flist)
+void ApplicationWindow::attachStatistics()
+{
+    auto baseTable = [this](QString name) -> Table * {
+        for (int i = 0; i + 1 < renamedTables.size(); i += 2)
+            if (renamedTables[i] == name) {
+                name = renamedTables[i + 1];
+                break;
+            }
+        for (MyWidget *w : windowsList())
+            if (w->name() == name)
+                if (Table *t = qobject_cast<Table *>(w))
+                    return t;
+        return nullptr;
+    };
+
+    Folder *const folder = current_folder;
+    for (const OldStatistics &old : std::exchange(d_oldStatistics, {})) {
+        const QStringList head = old.lines.value(0).split("\t");
+        Table *base = head.size() > 3 && old.lines.size() > 1 ? baseTable(head[1]) : nullptr;
+        if (!base)
+            continue; // there are no numbers in such a file, only the name of the table
+        current_folder = old.folder;
+        openTableStatistics(old.lines, base);
+    }
+    current_folder = folder;
+
+    // without its table it stays a table with the numbers that were saved
+    for (const auto &[st, line] : std::exchange(d_newStatistics, {})) {
+        const QStringList l = line.split("\t");
+        Table *base = l.size() > 2 ? baseTable(l[1]) : nullptr;
+        if (!st || !base || base == st)
+            continue;
+        QList<int> targets;
+        for (int i = 3; i < l.size(); i++)
+            targets << l[i].toInt();
+        st->attach(base, l[2] == "row" ? TableStatistics::StatRow : TableStatistics::StatColumn, targets);
+        connectStatistics(base);
+    }
+}
+
+TableStatistics *ApplicationWindow::openTableStatistics(const QStringList &flist, Table *base)
 {
     QStringList::const_iterator line = flist.begin();
 
@@ -9201,7 +11012,7 @@ TableStatistics *ApplicationWindow::openTableStatistics(const QStringList &flist
     for (int i = 1; i <= (*line).count('\t'); i++)
         targets << (*line).section('\t', i, i).toInt();
 
-    TableStatistics *w = newTableStatistics(table(list[1]),
+    TableStatistics *w = newTableStatistics(base,
                                             list[2] == "row" ? TableStatistics::StatRow
                                                              : TableStatistics::StatColumn,
                                             targets, caption);
@@ -9280,11 +11091,7 @@ Graph *ApplicationWindow::openGraph(ApplicationWindow *app, MultiLayer *plot,
             QStringList fList = s.split("\t");
             ag->enableAxes(fList);
         } else if (s.contains("AxesBaseline")) {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
             QStringList fList = s.split("\t", Qt::SkipEmptyParts);
-#else
-            QStringList fList = s.split("\t", QString::SkipEmptyParts);
-#endif
             ag->setAxesBaseline(fList);
         } else if (s.contains("EnabledTicks")) { // version < 0.8.6
             QStringList fList = s.split("\t");
@@ -9312,11 +11119,7 @@ Graph *ApplicationWindow::openGraph(ApplicationWindow *app, MultiLayer *plot,
             fList.pop_front();
             ag->setAxesColors(fList);
         } else if (s.contains("AxesNumberColors")) {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
             QStringList fList = s.split("\t", Qt::KeepEmptyParts);
-#else
-            QStringList fList = s.split("\t", QString::KeepEmptyParts);
-#endif
             fList.pop_front();
             ag->setAxesNumColors(fList);
         } else if (s.left(5) == "grid\t") {
@@ -9327,13 +11130,9 @@ Graph *ApplicationWindow::openGraph(ApplicationWindow *app, MultiLayer *plot,
         } else if (s.contains("PieCurve")) {
             QStringList curve = s.split("\t");
             if (!app->renamedTables.isEmpty()) {
-                QString caption = (curve[1]).left((curve[1]).indexOf("_", 0));
-                if (app->renamedTables.contains(caption)) { // modify the name of the curve
-                                                            // according to the new table name
-                    int index = app->renamedTables.indexOf(caption);
-                    QString newCaption = app->renamedTables[++index];
-                    curve.replaceInStrings(caption + "_", newCaption + "_");
-                }
+                // modify the name of the curve according to the new table name
+                for (QString &field : curve)
+                    field = app->renamedColumnTitle(field);
             }
             QPen pen = QPen(QColor(COLORVALUE(curve[3])), curve[2].toInt(),
                             Graph::getPenStyle(curve[4]));
@@ -9358,22 +11157,13 @@ Graph *ApplicationWindow::openGraph(ApplicationWindow *app, MultiLayer *plot,
             }
         } else if (s.left(6) == "curve\t") {
             bool curve_loaded = false; // Graph::insertCurve may fail
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
             QStringList curve = s.split("\t", Qt::KeepEmptyParts);
-#else
-            QStringList curve = s.split("\t", QString::KeepEmptyParts);
-#endif
             int s_offset = 0;
             if (curve.count() > 14) {
                 if (!app->renamedTables.isEmpty()) {
-                    QString caption = (curve[2]).left((curve[2]).indexOf("_", 0));
-
-                    if (app->renamedTables.contains(caption)) { // modify the name of the curve
-                                                                // according to the new table name
-                        int index = app->renamedTables.indexOf(caption);
-                        QString newCaption = app->renamedTables[++index];
-                        curve.replaceInStrings(caption + "_", newCaption + "_");
-                    }
+                    // modify the name of the curve according to the new table name
+                    for (QString &field : curve)
+                        field = app->renamedColumnTitle(field);
                 }
 
                 CurveLayout cl;
@@ -9516,10 +11306,10 @@ Graph *ApplicationWindow::openGraph(ApplicationWindow *app, MultiLayer *plot,
                         QwtPlotCurve *c = ag->curve(curveID);
                         if (c && c->rtti() == QwtPlotItem::Rtti_PlotCurve) {
                             if (d_file_version < 90)
-                                c->setAxis(curve[curve.count() - 2].toInt(),
+                                c->setAxes(curve[curve.count() - 2].toInt(),
                                            curve[curve.count() - 1].toInt());
                             else {
-                                c->setAxis(curve[curve.count() - 5].toInt(),
+                                c->setAxes(curve[curve.count() - 5].toInt(),
                                            curve[curve.count() - 4].toInt());
                                 c->setVisible(curve.last().toInt());
                             }
@@ -9530,11 +11320,7 @@ Graph *ApplicationWindow::openGraph(ApplicationWindow *app, MultiLayer *plot,
                     curveID++;
             }
         } else if (s.contains("FunctionCurve")) {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
             QStringList curve = s.split("\t", Qt::KeepEmptyParts);
-#else
-            QStringList curve = s.split("\t", QString::KeepEmptyParts);
-#endif
             CurveLayout cl;
             cl.connectType = curve[6].toInt();
             cl.lCol = COLORUINT(curve[7]);
@@ -9566,7 +11352,9 @@ Graph *ApplicationWindow::openGraph(ApplicationWindow *app, MultiLayer *plot,
 
             if (d_file_version >= 0x011800) // 1.24.0
             {
-                // skeep capStyle, joinStyle and custom dash pattern values
+                cl.lCapStyle = curve.value(current_index).toInt();
+                cl.lJoinStyle = curve.value(current_index + 1).toInt();
+                cl.lCustomDash = curve.value(current_index + 2);
                 current_index += 3;
             }
 
@@ -9578,6 +11366,7 @@ Graph *ApplicationWindow::openGraph(ApplicationWindow *app, MultiLayer *plot,
                 QString formula;
                 for (j++; list[j] != "</formula>"; j++)
                     formula += list[j] + "\n";
+                formula.chop(1); // or there would be one more line after each opening
                 func_spec << formula;
                 j++;
             }
@@ -9590,7 +11379,7 @@ Graph *ApplicationWindow::openGraph(ApplicationWindow *app, MultiLayer *plot,
                     QwtPlotCurve *c = ag->curve(curveID);
                     if (c) {
                         if (current_index + 1 < curve.size())
-                            c->setAxis(curve[current_index].toInt(),
+                            c->setAxes(curve[current_index].toInt(),
                                        curve[current_index + 1].toInt());
                         if (d_file_version >= 90 && current_index + 2 < curve.size())
                             c->setVisible(curve.last().toInt());
@@ -9602,19 +11391,18 @@ Graph *ApplicationWindow::openGraph(ApplicationWindow *app, MultiLayer *plot,
                     curveID++;
             }
         } else if (s.contains("ErrorBars")) {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
             QStringList curve = s.split("\t", Qt::SkipEmptyParts);
-#else
-            QStringList curve = s.split("\t", QString::SkipEmptyParts);
-#endif
+            for (int i = 2; i <= 4; i++) // curve and columns, see renamedColumnTitle()
+                curve[i] = app->renamedColumnTitle(curve[i]);
             Table *w = app->table(curve[3]);
             Table *errTable = app->table(curve[4]);
-            if (w && errTable) {
-                ag->addErrorBars(curve[2], curve[3], errTable, curve[4], curve[1].toInt(),
-                                 curve[5].toInt(), curve[6].toInt(), QColor(COLORVALUE(curve[7])),
-                                 curve[8].toInt(), curve[10].toInt(), curve[9].toInt());
-            }
-            curveID++;
+            // error bars that are not found have no number: the look of the next curves depends on it
+            if (w && errTable
+                && ag->addErrorBars(curve[2], curve[3], errTable, curve[4], curve[1].toInt(),
+                                    curve[5].toInt(), curve[6].toInt(),
+                                    QColor(COLORVALUE(curve[7])), curve[8].toInt(),
+                                    curve[10].toInt(), curve[9].toInt()))
+                curveID++;
         } else if (s == "<spectrogram>") {
             curveID++;
             QStringList lst;
@@ -9656,7 +11444,7 @@ Graph *ApplicationWindow::openGraph(ApplicationWindow *app, MultiLayer *plot,
             ag->setTitleAlignment(fList[3].toInt());
         } else if (s.contains("TitleFont")) {
             QStringList fList = s.split("\t");
-            QFont fnt = QFont(fList[1], fList[2].toInt(), fList[3].toInt(), fList[4].toInt());
+            QFont fnt = savedFont(fList[1], fList[2], fList[3], fList[4]);
             fnt.setUnderline(fList[5].toInt());
             fnt.setStrikeOut(fList[6].toInt());
             ag->setTitleFont(fnt);
@@ -9668,22 +11456,14 @@ Graph *ApplicationWindow::openGraph(ApplicationWindow *app, MultiLayer *plot,
                     ag->setAxisTitle(Graph::mapToQwtAxis(i), legend[i]);
             }
         } else if (s.contains("AxesTitleColors")) {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
             QStringList colors = s.split("\t", Qt::SkipEmptyParts);
-#else
-            QStringList colors = s.split("\t", QString::SkipEmptyParts);
-#endif
             ag->setAxesTitleColor(colors);
         } else if (s.contains("AxesTitleAlignment")) {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
             QStringList align = s.split("\t", Qt::SkipEmptyParts);
-#else
-            QStringList align = s.split("\t", QString::SkipEmptyParts);
-#endif
             ag->setAxesTitlesAlignment(align);
         } else if (s.contains("ScaleFont")) {
             QStringList fList = s.split("\t");
-            QFont fnt = QFont(fList[1], fList[2].toInt(), fList[3].toInt(), fList[4].toInt());
+            QFont fnt = savedFont(fList[1], fList[2], fList[3], fList[4]);
             fnt.setUnderline(fList[5].toInt());
             fnt.setStrikeOut(fList[6].toInt());
 
@@ -9691,7 +11471,7 @@ Graph *ApplicationWindow::openGraph(ApplicationWindow *app, MultiLayer *plot,
             ag->setAxisTitleFont(axis, fnt);
         } else if (s.contains("AxisFont")) {
             QStringList fList = s.split("\t");
-            QFont fnt = QFont(fList[1], fList[2].toInt(), fList[3].toInt(), fList[4].toInt());
+            QFont fnt = savedFont(fList[1], fList[2], fList[3], fList[4]);
             fnt.setUnderline(fList[5].toInt());
             fnt.setStrikeOut(fList[6].toInt());
 
@@ -9732,32 +11512,16 @@ Graph *ApplicationWindow::openGraph(ApplicationWindow *app, MultiLayer *plot,
                 c.setAlpha(list[2].toInt());
             ag->setCanvasBackground(c);
         } else if (s.contains("Legend")) { // version <= 0.8.9
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
             QStringList fList = s.split("\t", Qt::KeepEmptyParts);
-#else
-            QStringList fList = s.split("\t", QString::KeepEmptyParts);
-#endif
             ag->insertLegend(fList, d_file_version);
         } else if (s.startsWith("<legend>") && s.endsWith("</legend>")) {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
             QStringList fList = s.remove("</legend>").split("\t", Qt::KeepEmptyParts);
-#else
-            QStringList fList = s.remove("</legend>").split("\t", QString::KeepEmptyParts);
-#endif
             ag->insertLegend(fList, d_file_version);
         } else if (s.contains("textMarker")) { // version <= 0.8.9
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
             QStringList fList = s.split("\t", Qt::KeepEmptyParts);
-#else
-            QStringList fList = s.split("\t", QString::KeepEmptyParts);
-#endif
             ag->insertTextMarker(fList, d_file_version);
         } else if (s.startsWith("<text>") && s.endsWith("</text>")) {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
             QStringList fList = s.remove("</text>").split("\t", Qt::KeepEmptyParts);
-#else
-            QStringList fList = s.remove("</text>").split("\t", QString::KeepEmptyParts);
-#endif
             ag->insertTextMarker(fList, d_file_version);
         } else if (s.contains("lineMarker")) { // version <= 0.8.9
             QStringList fList = s.split("\t");
@@ -9773,11 +11537,7 @@ Graph *ApplicationWindow::openGraph(ApplicationWindow *app, MultiLayer *plot,
             QStringList fList = s.split("\t");
             if (fList.size() >= 5)
                 for (int i = 0; i < 4; i++) {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
-                    QStringList lst = fList[i + 1].split(";", Qt::SkipEmptyParts);
-#else
-                    QStringList lst = fList[i + 1].split(";", QString::SkipEmptyParts);
-#endif
+                    QStringList lst = fList[i + 1].split(";"); // the date of the beginning may be empty
                     if (lst.size() < 2)
                         continue;
                     Graph::AxisType format = static_cast<Graph::AxisType>(lst[0].toInt());
@@ -9791,13 +11551,21 @@ Graph *ApplicationWindow::openGraph(ApplicationWindow *app, MultiLayer *plot,
                     case Graph::AxisType::Time:
                     case Graph::AxisType::Date:
                     case Graph::AxisType::DateTime:
-                        ag->setLabelsDateTimeFormat(i, format, lst[1] + ";" + lst[2]);
+                        if (lst.size() > 2 && !lst[2].isEmpty())
+                            ag->setLabelsDateTimeFormat(i, format, lst.mid(1).join(";"));
                         break;
-                    case Graph::AxisType::Txt:
-                        ag->setLabelsTextFormat(i, app->table(lst[1]), lst[1]);
+                    // the table may have been deleted, or it was renamed when the project was appended;
+                    // without it the axis has numbers
+                    case Graph::AxisType::Txt: {
+                        const QString column = app->renamedColumnTitle(lst[1]);
+                        Table *t = app->table(column);
+                        if (t && t->colIndex(column) >= 0)
+                            ag->setLabelsTextFormat(i, t, column);
                         break;
+                    }
                     case Graph::AxisType::ColHeader:
-                        ag->setLabelsColHeaderFormat(i, app->table(lst[1]));
+                        if (Table *t = app->table(app->renamedColumnTitle(lst[1] + "_").chopped(1)))
+                            ag->setLabelsColHeaderFormat(i, t);
                         break;
                     }
                 }
@@ -9842,16 +11610,28 @@ Graph3D *ApplicationWindow::openSurfacePlot(ApplicationWindow *app, const QStrin
     QString caption = fList[0];
     QString date = fList[1];
     if (date.isEmpty())
-        date = QLocale().toString(QDateTime::currentDateTime());
+        date = QLocale(appLanguage).toString(QDateTime::currentDateTime(), QLocale::ShortFormat);
 
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
-    fList = lst[2].split("\t", Qt::SkipEmptyParts);
-#else
-    fList = lst[2].split("\t", QString::SkipEmptyParts);
-#endif
+    fList = lst[2].split("\t"); // the name of the data is empty in templates and in plots without data
+    while (fList.size() < 8)
+        fList << QString();
     Graph3D *plot = 0;
 
-    if (fList[1].endsWith("(Y)", Qt::CaseSensitive)) // Ribbon plot
+    if (!app->renamedTables.isEmpty() && (fList[1].endsWith("(Y)") || fList[1].contains("(Z)"))) {
+        QStringList columns = fList[1].split(","); // "<table>_<x column>(X),<table>_<y column>(Y)"
+        for (QString &c : columns)
+            c = app->renamedColumnTitle(c);
+        fList[1] = columns.join(",");
+    }
+
+    if (fList[1].isEmpty()) {
+        plot = app->newPlot3D();
+        if (!app->alreadyUsedName(caption)) {
+            app->renameListViewItem(plot->name(), caption);
+            plot->setName(caption);
+            plot->setWindowTitle(caption);
+        }
+    } else if (fList[1].endsWith("(Y)", Qt::CaseSensitive)) // Ribbon plot
         plot = app->dataPlot3D(caption, fList[1], fList[2].toDouble(), fList[3].toDouble(),
                                fList[4].toDouble(), fList[5].toDouble(), fList[6].toDouble(),
                                fList[7].toDouble());
@@ -9877,7 +11657,6 @@ Graph3D *ApplicationWindow::openSurfacePlot(ApplicationWindow *app, const QStrin
     plot->setIgnoreFonts(true);
     restoreWindowGeometry(app, plot, lst[1]);
 
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
     fList = lst[3].split("\t", Qt::SkipEmptyParts);
     plot->setStyle(fList);
 
@@ -9890,7 +11669,7 @@ Graph3D *ApplicationWindow::openSurfacePlot(ApplicationWindow *app, const QStrin
     fList = lst[6].split("\t", Qt::SkipEmptyParts);
     plot->setColors(fList);
 
-    fList = lst[7].split("\t", Qt::SkipEmptyParts);
+    fList = lst[7].split("\t"); // a title may be empty
     fList.pop_front();
     plot->setAxesLabels(fList);
 
@@ -9929,75 +11708,25 @@ Graph3D *ApplicationWindow::openSurfacePlot(ApplicationWindow *app, const QStrin
 
     fList = lst[19].split("\t", Qt::SkipEmptyParts);
     plot->setMeshLineWidth(fList[1].toInt());
-#else
-    fList = lst[3].split("\t", QString::SkipEmptyParts);
-    plot->setStyle(fList);
-
-    fList = lst[4].split("\t", QString::SkipEmptyParts);
-    plot->setGrid(fList[1].toInt());
-
-    fList = lst[5].split("\t");
-    plot->setTitle(fList);
-
-    fList = lst[6].split("\t", QString::SkipEmptyParts);
-    plot->setColors(fList);
-
-    fList = lst[7].split("\t", QString::SkipEmptyParts);
-    fList.pop_front();
-    plot->setAxesLabels(fList);
-
-    fList = lst[8].split("\t", QString::SkipEmptyParts);
-    plot->setTicks(fList);
-
-    fList = lst[9].split("\t", QString::SkipEmptyParts);
-    plot->setTickLengths(fList);
-
-    fList = lst[10].split("\t", QString::SkipEmptyParts);
-    plot->setOptions(fList);
-
-    fList = lst[11].split("\t", QString::SkipEmptyParts);
-    plot->setNumbersFont(fList);
-
-    fList = lst[12].split("\t", QString::SkipEmptyParts);
-    plot->setXAxisLabelFont(fList);
-
-    fList = lst[13].split("\t", QString::SkipEmptyParts);
-    plot->setYAxisLabelFont(fList);
-
-    fList = lst[14].split("\t", QString::SkipEmptyParts);
-    plot->setZAxisLabelFont(fList);
-
-    fList = lst[15].split("\t", QString::SkipEmptyParts);
-    plot->setRotation(fList[1].toDouble(), fList[2].toDouble(), fList[3].toDouble());
-
-    fList = lst[16].split("\t", QString::SkipEmptyParts);
-    plot->setZoom(fList[1].toDouble());
-
-    fList = lst[17].split("\t", QString::SkipEmptyParts);
-    plot->setScale(fList[1].toDouble(), fList[2].toDouble(), fList[3].toDouble());
-
-    fList = lst[18].split("\t", QString::SkipEmptyParts);
-    plot->setShift(fList[1].toDouble(), fList[2].toDouble(), fList[3].toDouble());
-
-    fList = lst[19].split("\t", QString::SkipEmptyParts);
-    plot->setMeshLineWidth(fList[1].toInt());
-#endif
 
     if (d_file_version > 71) {
         fList = lst[20].split(
-                "\t"); // using QString::SkipEmptyParts here causes a crash for empty window labels
+                "\t"); // using Qt::SkipEmptyParts here causes a crash for empty window labels
         plot->setWindowLabel(fList[1]);
         plot->setCaptionPolicy((MyWidget::CaptionPolicy)fList[2].toInt());
         app->setListViewLabel(plot->name(), fList[1]);
     }
 
     if (d_file_version >= 88) {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
         fList = lst[21].split("\t", Qt::SkipEmptyParts);
-#else
-        fList = lst[21].split("\t", QString::SkipEmptyParts);
-#endif
         plot->setOrtho(fList[1].toInt());
+    }
+
+    for (int i = 22; i < lst.size(); ++i) { // only when an axis is logarithmic
+        fList = lst[i].split("\t");
+        if (fList[0] == "scaleTypes")
+            for (int axis = 0; axis < 3 && axis + 1 < fList.size(); ++axis)
+                plot->setScaleType(axis, fList[axis + 1].toInt());
     }
 
     plot->update();
@@ -10007,12 +11736,12 @@ Graph3D *ApplicationWindow::openSurfacePlot(ApplicationWindow *app, const QStrin
 
 void ApplicationWindow::copyActiveLayer()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
     copiedLayer = true;
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     delete lastCopiedLayer;
     lastCopiedLayer = new Graph(0, 0, Qt::Widget);
     lastCopiedLayer->setAttribute(Qt::WA_DeleteOnClose);
@@ -10023,10 +11752,10 @@ void ApplicationWindow::copyActiveLayer()
 
 void ApplicationWindow::showDataSetDialog(const QString &whichFit)
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     if (!g)
         return;
 
@@ -10076,10 +11805,10 @@ void ApplicationWindow::analyzeCurve(Graph *g, const QString &whichFit, const QS
 
 void ApplicationWindow::analysis(const QString &whichFit)
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("MultiLayer"))
+    if (!currentWindow() || !currentWindow()->inherits("MultiLayer"))
         return;
 
-    Graph *g = ((MultiLayer *)d_workspace.activeSubWindow())->activeGraph();
+    Graph *g = ((MultiLayer *)currentWindow())->activeGraph();
     if (!g || !g->validCurvesDataSize())
         return;
 
@@ -10108,7 +11837,7 @@ void ApplicationWindow::pickDataTool(QAction *action)
     if (!action)
         return;
 
-    MultiLayer *m = qobject_cast<MultiLayer *>(d_workspace.activeSubWindow());
+    MultiLayer *m = qobject_cast<MultiLayer *>(currentWindow());
     if (!m)
         return;
 
@@ -10210,6 +11939,10 @@ void ApplicationWindow::connectTable(Table *w)
     connect(w->d_future_table, SIGNAL(requestColumnStatistics()), this, SLOT(showColStatistics()));
 #endif
     w->askOnCloseEvent(confirmCloseTable);
+    for (QTableView *v : w->findChildren<QTableView *>())
+        if (v->selectionModel())
+            connect(v->selectionModel(), &QItemSelectionModel::selectionChanged, d_selection_timer,
+                    qOverload<>(&QTimer::start));
 }
 
 void ApplicationWindow::setAppColors(const QColor &wc, const QColor &pc, const QColor &tpc)
@@ -10225,15 +11958,599 @@ void ApplicationWindow::setAppColors(const QColor &wc, const QColor &pc, const Q
     panelsColor = pc;
     panelsTextColor = tpc;
 
-    QPalette cg;
-    cg.setColor(QPalette::Base, QColor(panelsColor));
-    qApp->setPalette(cg);
+    applyTheme();
+}
 
-    cg.setColor(QPalette::Text, QColor(panelsTextColor));
-    cg.setColor(QPalette::WindowText, QColor(panelsTextColor));
-    cg.setColor(QPalette::HighlightedText, QColor(panelsTextColor));
+// Applies the light/dark theme together with the user's panel colours.
+// appTheme: 0 = light (style + colours chosen by the user), 1 = dark (Fusion + dark palette).
+namespace {
+// Tabs of equal width; a title that does not fit is elided with "...".
+// double click on a tab renames its window
+class TabBarDoubleClick : public QObject
+{
+public:
+    TabBarDoubleClick(QTabBar *tb, ApplicationWindow *app) : QObject(tb), d_tb(tb), d_app(app) { }
+    bool eventFilter(QObject *, QEvent *e) override
+    {
+        if (e->type() == QEvent::MouseButtonDblClick) {
+            auto *me = static_cast<QMouseEvent *>(e);
+            const int i = d_tb->tabAt(me->pos());
+            if (me->button() == Qt::LeftButton && i >= 0) {
+                d_tb->setCurrentIndex(i);
+                if (qobject_cast<MyWidget *>(d_app->currentWindow()))
+                    QMetaObject::invokeMethod(d_app, "renameActiveWindow", Qt::QueuedConnection);
+                return true;
+            }
+        }
+        return false;
+    }
+
+private:
+    QTabBar *d_tb;
+    ApplicationWindow *d_app;
+};
+
+class FixedTabStyle : public QProxyStyle
+{
+public:
+    explicit FixedTabStyle(const QString &baseKey) : QProxyStyle(baseKey) { }
+    QSize sizeFromContents(ContentsType type, const QStyleOption *opt, const QSize &size,
+                           const QWidget *w) const override
+    {
+        QSize s = QProxyStyle::sizeFromContents(type, opt, size, w);
+        if (type == CT_TabBarTab)
+        {
+            // ~20 characters of text + room for the icon, the close button and paddings
+            const QFontMetrics fm = w ? w->fontMetrics() : QFontMetrics(QApplication::font());
+            s.setWidth(fm.horizontalAdvance(QString(20, QLatin1Char('n'))) + 60);
+        }
+        return s;
+    }
+    int styleHint(StyleHint hint, const QStyleOption *opt, const QWidget *w,
+                  QStyleHintReturn *ret) const override
+    {
+        if (hint == SH_TabBar_CloseButtonPosition) // icon on the left, close button on the right
+            return QTabBar::RightSide;
+        return QProxyStyle::styleHint(hint, opt, w, ret);
+    }
+    void drawPrimitive(PrimitiveElement pe, const QStyleOption *opt, QPainter *p,
+                       const QWidget *w) const override
+    {
+        if (pe == PE_IndicatorTabClose) {
+            // own "x": the stock one is dark and disappears on the dark theme
+            p->save();
+            p->setRenderHint(QPainter::Antialiasing);
+            const QRectF r = QRectF(opt->rect).adjusted(1, 1, -1, -1);
+            const qreal side = qMin(r.width(), r.height());
+            const QRectF sq(r.center().x() - side / 2, r.center().y() - side / 2, side, side);
+            if (opt->state & State_MouseOver) {
+                p->setPen(Qt::NoPen);
+                p->setBrush(QColor(200, 60, 60, 200));
+                p->drawRoundedRect(sq, 3, 3);
+            }
+            QColor c = (opt->state & State_MouseOver) ? QColor(Qt::white)
+                                                      : opt->palette.color(QPalette::WindowText);
+            p->setPen(QPen(c, 1.4, Qt::SolidLine, Qt::RoundCap));
+            const qreal m = side * 0.3;
+            p->drawLine(QPointF(sq.left() + m, sq.top() + m), QPointF(sq.right() - m, sq.bottom() - m));
+            p->drawLine(QPointF(sq.right() - m, sq.top() + m), QPointF(sq.left() + m, sq.bottom() - m));
+            p->restore();
+            return;
+        }
+        QProxyStyle::drawPrimitive(pe, opt, p, w);
+    }
+    void drawControl(ControlElement el, const QStyleOption *opt, QPainter *p,
+                     const QWidget *w) const override
+    {
+        if (el == CE_TabBarTabLabel) {
+            if (auto tab = qstyleoption_cast<const QStyleOptionTab *>(opt)) {
+                QStyleOptionTab t(*tab);
+                const int room = subElementRect(SE_TabBarTabText, tab, w).width();
+                t.text = tab->fontMetrics.elidedText(tab->text, Qt::ElideMiddle, room);
+                QProxyStyle::drawControl(el, &t, p, w);
+                return;
+            }
+        }
+        QProxyStyle::drawControl(el, opt, p, w);
+    }
+};
+
+// Gives every popup menu a dark look with light icon chips while the dark theme is on.
+class MenuChipFilter : public QObject
+{
+public:
+    static void install(bool dark)
+    {
+        static MenuChipFilter *f = nullptr;
+        if (!f) {
+            f = new MenuChipFilter(qApp);
+            qApp->installEventFilter(f);
+        }
+        f->d_dark = dark;
+        for (QWidget *w : QApplication::allWidgets())
+            if (auto *m = qobject_cast<QMenu *>(w))
+                f->style(m);
+    }
+    bool eventFilter(QObject *o, QEvent *e) override
+    {
+        if (e->type() == QEvent::Polish || e->type() == QEvent::Show)
+            if (auto *m = qobject_cast<QMenu *>(o))
+                style(m);
+        return false;
+    }
+
+private:
+    explicit MenuChipFilter(QObject *parent) : QObject(parent) { }
+    void style(QMenu *m)
+    {
+        if (m->property("chipDark").toBool() == d_dark)
+            return;
+        m->setProperty("chipDark", d_dark);
+        m->setStyleSheet(d_dark ? QStringLiteral(
+            "QMenu { background: #2d2d30; border: 1px solid #5a5a60; }"
+            "QMenu::item { padding: 4px 26px 4px 8px; color: #e1e1e1; }"
+            "QMenu::item:selected { background: #2a6ebe; color: white; }"
+            "QMenu::item:disabled { color: #919191; }"
+            "QMenu::icon { padding: 1px; margin-left: 2px; }"
+            "QMenu::separator { height: 1px; background: #5a5a60; margin: 3px 6px; }")
+                                : QString());
+    }
+    bool d_dark = false;
+};
+
+// Fusion draws the frame of a check box or a radio button nearly in the colour of the window: an empty one
+// could hardly be seen, on the dark theme most of all.
+class ClearFusionStyle : public QProxyStyle
+{
+public:
+    explicit ClearFusionStyle(bool dark) : QProxyStyle(QStringLiteral("Fusion")), d_dark(dark)
+    {
+        setObjectName("fusion");
+    }
+    void drawPrimitive(PrimitiveElement pe, const QStyleOption *opt, QPainter *p,
+                       const QWidget *w) const override
+    {
+        QProxyStyle::drawPrimitive(pe, opt, p, w);
+        const bool radio = pe == PE_IndicatorRadioButton;
+        if (!radio && pe != PE_IndicatorCheckBox && pe != PE_IndicatorItemViewItemCheck)
+            return;
+        p->save();
+        p->setRenderHint(QPainter::Antialiasing);
+        p->setBrush(Qt::NoBrush);
+        const bool on = opt->state & State_Enabled;
+        p->setPen(d_dark ? (on ? QColor(150, 150, 156) : QColor(95, 95, 100))
+                         : (on ? QColor(125, 125, 130) : QColor(185, 185, 190)));
+        const QRectF r = QRectF(opt->rect).adjusted(0.5, 0.5, -0.5, -0.5);
+        if (radio)
+            p->drawEllipse(r);
+        else
+            p->drawRoundedRect(r, 1.5, 1.5);
+        p->restore();
+    }
+
+private:
+    bool d_dark;
+};
+
+// Table grid lines: the Fusion default is nearly the window colour, i.e. invisible on the dark theme.
+class TableGridStyle : public QProxyStyle
+{
+public:
+    explicit TableGridStyle(const QString &baseKey) : QProxyStyle(baseKey) { }
+    int styleHint(StyleHint hint, const QStyleOption *opt, const QWidget *w,
+                  QStyleHintReturn *ret) const override
+    {
+        if (hint == SH_Table_GridLineColor)
+            return int(QColor(95, 95, 103).rgb());
+        return QProxyStyle::styleHint(hint, opt, w, ret);
+    }
+};
+
+// The close buttons of a QTabBar are children drawn with the application style, not the tab
+// bar's own: hand them the same proxy style so our "x" is used (also for tabs added later).
+class CloseButtonStyler : public QObject
+{
+public:
+    CloseButtonStyler(QTabBar *tb, QStyle *st) : QObject(tb), d_style(st)
+    {
+        setObjectName("closeStyler");
+        tb->installEventFilter(this);
+        applyAll(tb);
+    }
+    void applyAll(QTabBar *tb)
+    {
+        // only buttons that do not have it yet: setStyle() polishes the button, which Qt 6 reports
+        // to the tab bar as ChildPolished, i.e. straight back here (an endless loop)
+        for (QAbstractButton *b : tb->findChildren<QAbstractButton *>())
+            if (b->style() != d_style)
+                b->setStyle(d_style);
+    }
+    bool eventFilter(QObject *o, QEvent *e) override
+    {
+        if (e->type() == QEvent::ChildPolished || e->type() == QEvent::LayoutRequest
+            || e->type() == QEvent::Show)
+            if (auto *tb = qobject_cast<QTabBar *>(o))
+                applyAll(tb);
+        return false;
+    }
+
+private:
+    QStyle *d_style;
+};
+} // namespace
+
+static QStyle *makeTableGridStyle(const QString &baseKey)
+{
+    return new TableGridStyle(baseKey);
+}
+
+// Fixed-width tabs with a close button (when enabled), or the plain QMdiArea tab bar.
+void ApplicationWindow::applyTabBarStyle()
+{
+    const bool fixed = tabbedWindows && fixedWidthTabs;
+    d_workspace.setTabsClosable(fixed);
+    if (QTabBar *tb = d_workspace.findChild<QTabBar *>()) {
+        delete tb->findChild<QObject *>("closeStyler");
+        for (QAbstractButton *b : tb->findChildren<QAbstractButton *>())
+            b->setStyle(nullptr);
+        tb->setStyle(nullptr);
+        delete tb->findChild<QStyle *>("fixedTabStyle");
+        if (fixed) {
+            auto *st = new FixedTabStyle(qApp->style()->objectName());
+            st->setObjectName("fixedTabStyle");
+            st->setParent(tb); // freed with the tab bar or next applyTabBarStyle()
+            tb->setStyle(st);
+            new CloseButtonStyler(tb, st);
+            tb->setElideMode(Qt::ElideMiddle);
+            tb->setExpanding(false); // otherwise a lone tab is stretched over the whole bar
+        } else {
+            tb->setExpanding(true);
+        }
+    }
+}
+
+// In tabbed mode QMdiArea often has neither an active nor a "current" sub-window although a tab is
+// shown (the table made at start-up; after a click in a toolbar or menu). Every command that acts on
+// "the active window" (plot, Del, copy, fit ...) then silently did nothing. Fall back to the tab
+// that is selected in the tab bar.
+void ApplicationWindow::showPainted(bool maximized)
+{
+    setWindowOpacity(0);
+    if (maximized)
+        showMaximized();
+    else
+        show();
+    QTimer::singleShot(50, this, [this]() {
+        repaint(); // graphs with many points take a while
+        setWindowOpacity(1);
+    });
+}
+
+void ApplicationWindow::closeAfter(ApplicationWindow *next)
+{
+    QTimer::singleShot(200, this, [this, w = QPointer<ApplicationWindow>(next)]() {
+        if (w && w->isVisible() && w->windowOpacity() < 1)
+            closeAfter(w); // not painted yet
+        else
+            close();
+    });
+}
+
+bool ApplicationWindow::isCurrentFile(const QString &fn) const
+{
+    return projectname != "untitled" && QFileInfo(projectname) == QFileInfo(fn);
+}
+
+void ApplicationWindow::makeActive(QMdiSubWindow *w)
+{
+    d_workspace.setActiveSubWindow(w);
+    if (!w || w->isHidden() || w->mdiArea() != &d_workspace)
+        return;
+    if (d_workspace.activeSubWindow() == w) {
+        selectTabOf(w);
+        return;
+    }
+    // A window that was activated while its signals were blocked (a project is loaded) or that was taken
+    // out of the tabs (another folder) goes on thinking that it is active, and Qt does nothing. The
+    // workspace is told by the same signals.
+    const Qt::WindowStates state = w->windowState();
+    const bool blocked = w->blockSignals(false);
+    emit w->aboutToActivate();
+    emit w->windowStateChanged(state & ~Qt::WindowActive, state | Qt::WindowActive);
+    w->blockSignals(blocked);
+    selectTabOf(w);
+}
+
+void ApplicationWindow::selectTabOf(QMdiSubWindow *w)
+{
+    if (!tabbedWindows)
+        return;
+    // the tab bar does not follow when windows left the area and came back; the tabs are in this order
+    const int i = d_workspace.subWindowList(QMdiArea::CreationOrder).indexOf(w);
+    QTabBar *tb = d_workspace.findChild<QTabBar *>();
+    if (tb && i >= 0 && i < tb->count() && tb->currentIndex() != i)
+        tb->setCurrentIndex(i);
+    if (w->isHidden() || w->isMinimized())
+        return;
+    const QRect all = d_workspace.viewport()->rect();
+    if (!w->isMaximized() || w->geometry() != all) {
+        // a window that came back can count as maximized with the size it had before: showMaximized()
+        // does nothing then; setGeometry() takes this state away
+        const bool fixing = inTabFix;
+        inTabFix = true;
+        w->setGeometry(all);
+        w->setWindowState(w->windowState() | Qt::WindowMaximized);
+        inTabFix = fixing;
+    }
+    w->raise();
+}
+
+void ApplicationWindow::markInList(QMdiSubWindow *w)
+{
+    if (d_marked == w || lv.selectedItems().size() > 1)
+        return; // the user may have chosen another line, for its menu
+    d_marked = w;
+    for (int i = 0; i < lv.topLevelItemCount(); ++i) {
+        QTreeWidgetItem *it = lv.topLevelItem(i);
+        auto *wi = dynamic_cast<WindowListItem *>(it);
+        if (wi ? static_cast<QMdiSubWindow *>(wi->window()) == w : d_pluginItems.value(it) == w) {
+            lv.setCurrentItem(it);
+            return;
+        }
+    }
+}
+
+QMdiSubWindow *ApplicationWindow::currentWindow() const
+{
+    // Floating windows that are hidden (by the user, or with another folder) can still be the active one
+    // for QMdiArea: in an empty folder Ctrl+W deleted a table nobody saw.
+    auto unseen = [this](QMdiSubWindow *sw) {
+        auto *mw = qobject_cast<MyWidget *>(sw);
+        return mw && mw->isHidden()
+                && (hiddenWindows.contains(mw) || (mw->folder() && mw->folder() != current_folder));
+    };
+    QMdiSubWindow *w = d_workspace.activeSubWindow();
+    if (w || !d_started)
+        return d_started && unseen(w) ? nullptr : w;
+    if ((w = d_workspace.currentSubWindow()))
+        return unseen(w) ? nullptr : w;
+    if (tabbedWindows) {
+        if (QTabBar *tb = d_workspace.findChild<QTabBar *>()) {
+            const int i = tb->currentIndex();
+            if (i >= 0) {
+                const QList<QMdiSubWindow *> list =
+                        d_workspace.subWindowList(QMdiArea::CreationOrder);
+                // Prefer matching by visible window title so hidden or reordered tabs map accurately
+                const QString tabText = tb->tabText(i);
+                QList<QMdiSubWindow *> visible;
+                for (QMdiSubWindow *sw : list) {
+                    if (!sw->isHidden())
+                        visible.append(sw);
+                }
+                for (QMdiSubWindow *sw : visible) {
+                    if (sw->windowTitle() == tabText)
+                        return sw;
+                }
+                if (i < visible.size())
+                    return visible.at(i);
+                if (i < list.size() && !unseen(list.at(i)))
+                    return list.at(i);
+            }
+        }
+    }
+    return nullptr;
+}
+
+// Sub-windows (tables, graphs, notes) as tabs along the bottom (or top) edge, like a spreadsheet,
+// or the classic floating MDI windows.
+void ApplicationWindow::applyTabbedWindows(bool on)
+{
+    tabbedWindows = on;
+    // Every tab stays maximized. Without this QMdiArea gives the last one its normal size back at each
+    // change of the active window, and a tab could stay a floating frame, with another window under it.
+    d_workspace.setOption(QMdiArea::DontMaximizeSubWindowOnActivation, on);
+    // A tab under the current one can be larger than the area. Its scroll bars would change the size of
+    // the area, and the current window would not be maximized any more.
+    d_workspace.setHorizontalScrollBarPolicy(on ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
+    d_workspace.setVerticalScrollBarPolicy(on ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
+    d_workspace.setViewMode(on ? QMdiArea::TabbedView : QMdiArea::SubWindowView);
+    d_workspace.setTabPosition(tabsOnTop ? QTabWidget::North : QTabWidget::South);
+    d_workspace.setTabsMovable(true);
+    applyTabBarStyle();
+
+    // In tabbed mode QMdiArea does not reliably emit subWindowActivated (the menu bar is built in
+    // windowActivated), so also follow the tab bar, and refresh once after start-up.
+    if (on) {
+        if (QTabBar *tb = d_workspace.findChild<QTabBar *>()) {
+            if (!tb->property("scidavisHooked").toBool()) {
+                tb->setProperty("scidavisHooked", true);
+                connect(tb, &QTabBar::currentChanged, this,
+                        [this](int) {
+                            windowActivated(currentWindow());
+                            // a window that came back to the tabs may think that it is active: then
+                            // Qt does not make it the active one when its tab is chosen
+                            QTimer::singleShot(0, this, [this]() {
+                                QTabBar *bar = tabbedWindows ? d_workspace.findChild<QTabBar *>() : nullptr;
+                                const auto list = d_workspace.subWindowList(QMdiArea::CreationOrder);
+                                if (!bar || d_changingFolder || bar->count() != list.size())
+                                    return;
+                                QMdiSubWindow *w = list.value(bar->currentIndex());
+                                if (w)
+                                    makeActive(w);
+                            });
+                        });
+                // right click on a tab: rename / hide / close; double click: rename
+                tb->setContextMenuPolicy(Qt::CustomContextMenu);
+                connect(tb, &QTabBar::customContextMenuRequested, this, [this, tb](const QPoint &pos) {
+                    const int i = tb->tabAt(pos);
+                    if (i < 0)
+                        return;
+                    tb->setCurrentIndex(i);
+                    QMdiSubWindow *cw = currentWindow();
+                    QMenu m(this);
+                    if (isPluginWindow(cw)) {
+                        m.addAction(themeIcon("close", ":/close.xpm"), tr("Close &Window"), this,
+                                    [w = QPointer<QMdiSubWindow>(cw)]() {
+                                        if (w)
+                                            w->close();
+                                    });
+                    } else if (qobject_cast<MyWidget *>(cw)) {
+                        m.addAction(tr("&Rename Window"), this, SLOT(renameActiveWindow()));
+                        m.addAction(tr("&Hide Window"), this, SLOT(hideActiveWindow()));
+                        m.addAction(themeIcon("close", ":/close.xpm"), tr("Close &Window"), this,
+                                    SLOT(closeActiveWindow()));
+                    } else {
+                        return;
+                    }
+                    m.exec(tb->mapToGlobal(pos));
+                });
+                tb->installEventFilter(new TabBarDoubleClick(tb, this));
+            }
+        }
+    }
+    QTimer::singleShot(0, this, [this]() {
+        QMdiSubWindow *sw = d_workspace.activeSubWindow();
+        if (!sw && !d_workspace.subWindowList().isEmpty())
+            sw = d_workspace.subWindowList().first();
+        if (sw)
+            windowActivated(sw);
+        else
+            customMenu(nullptr);
+    });
+}
+
+void ApplicationWindow::applyTheme()
+{
+    const bool dark = (appTheme == 1);
+    const KeepGraphSizes keep(windowsList());
+
+    // Qt 6 follows the Windows light/dark setting; the program's own theme choice wins
+    QGuiApplication::styleHints()->setColorScheme(dark ? Qt::ColorScheme::Dark
+                                                       : Qt::ColorScheme::Light);
+    if (dark || appStyle.compare("fusion", Qt::CaseInsensitive) == 0)
+        qApp->setStyle(new ClearFusionStyle(dark)); // the application owns it
+    else
+        qApp->setStyle(appStyle);
+
+    QPalette pal;
+    QColor text;
+    if (dark) {
+        const QColor base(35, 35, 38), window(45, 45, 48), button(58, 58, 62);
+        text = QColor(225, 225, 225);
+        pal.setColor(QPalette::Window, window);
+        pal.setColor(QPalette::WindowText, text);
+        pal.setColor(QPalette::Base, base);
+        pal.setColor(QPalette::AlternateBase, window);
+        pal.setColor(QPalette::ToolTipBase, button);
+        pal.setColor(QPalette::ToolTipText, text);
+        pal.setColor(QPalette::Text, text);
+        pal.setColor(QPalette::PlaceholderText, QColor(150, 150, 150));
+        pal.setColor(QPalette::Button, button);
+        pal.setColor(QPalette::ButtonText, text);
+        pal.setColor(QPalette::BrightText, Qt::red);
+        pal.setColor(QPalette::Link, QColor(90, 160, 255));
+        pal.setColor(QPalette::Highlight, QColor(42, 110, 190));
+        pal.setColor(QPalette::HighlightedText, Qt::white);
+        pal.setColor(QPalette::Disabled, QPalette::Text, QColor(145, 145, 145));
+        pal.setColor(QPalette::Disabled, QPalette::ButtonText, QColor(145, 145, 145));
+        pal.setColor(QPalette::Disabled, QPalette::WindowText, QColor(145, 145, 145));
+    } else {
+        if (qApp->style()->objectName().compare("fusion", Qt::CaseInsensitive) == 0) {
+            pal = qApp->style()->standardPalette();
+            for (auto role : { QPalette::Text, QPalette::ButtonText, QPalette::WindowText })
+                pal.setColor(QPalette::Disabled, role, QColor(135, 135, 135)); // was too pale
+        } else {
+            // the standard palette of the Windows styles is the beige one of Windows 2000
+            qApp->setPalette(QPalette());
+            pal = qApp->palette();
+        }
+        // The styles of Windows take the accent colour of the system, which can be nearly black, and a
+        // grey as pale as the shaded rows while another window has the focus.
+        for (auto group : { QPalette::Active, QPalette::Inactive }) {
+            pal.setColor(group, QPalette::Highlight, QColor(42, 110, 190));
+            pal.setColor(group, QPalette::HighlightedText, Qt::white);
+        }
+        pal.setColor(QPalette::Base, QColor(panelsColor));
+        text = QColor(panelsTextColor);
+    }
+    qApp->setPalette(pal);
+
+    // Tooltips: always a pale-yellow card with dark text and a clear frame, so they stand out on
+    // the dark theme as well (the window-coloured default is nearly invisible there).
+    {
+        QPalette tp = QToolTip::palette();
+        tp.setColor(QPalette::ToolTipBase, QColor(255, 250, 205));
+        tp.setColor(QPalette::ToolTipText, QColor(20, 20, 20));
+        tp.setColor(QPalette::Window, QColor(255, 250, 205));
+        tp.setColor(QPalette::WindowText, QColor(20, 20, 20));
+        tp.setColor(QPalette::Inactive, QPalette::ToolTipBase, QColor(255, 250, 205));
+        tp.setColor(QPalette::Inactive, QPalette::ToolTipText, QColor(20, 20, 20));
+        QToolTip::setPalette(tp);
+    }
+
+    QPalette cg = pal;
+    cg.setColor(QPalette::Text, text);
+    cg.setColor(QPalette::WindowText, text);
+    cg.setColor(QPalette::HighlightedText, dark ? QColor(Qt::white) : text);
     lv.setPalette(cg);
     results->setPalette(cg);
+
+    // icons drawn from pixmaps of many sizes (13, 15, 16, 20, 32 px) look uneven side by side: bring
+    // every action icon to one canvas, scaled smoothly (once)
+    for (QAction *a : findChildren<QAction *>()) {
+        if (a->icon().isNull() || a->property("iconNormalized").toBool())
+            continue;
+        const QPixmap src = a->icon().pixmap(QSize(64, 64));
+        if (src.isNull() || src.width() >= 32 || src.devicePixelRatio() != 1.0)
+            continue;
+        QPixmap dst(32, 32);
+        dst.fill(Qt::transparent);
+        QPainter pt(&dst);
+        pt.setRenderHint(QPainter::SmoothPixmapTransform);
+        const QPixmap sc = src.scaled(32, 32, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        pt.drawPixmap((32 - sc.width()) / 2, (32 - sc.height()) / 2, sc);
+        pt.end();
+        dst.setDevicePixelRatio(2);
+        a->setIcon(QIcon(dst));
+        a->setProperty("iconNormalized", true);
+    }
+
+    d_workspace.setBackground(dark ? QColor(28, 28, 30) : workspaceColor);
+    applyTabBarStyle(); // the tab bar keeps its own copy of the base style
+
+    // Dark theme: light icons on the dark bar (see LightIconStyle), a soft highlight for hover/checked.
+    for (QToolBar *tb : findChildren<QToolBar *>())
+        styleToolBar(tb, dark);
+
+    // Menus (also the drop-down menus of toolbar buttons): dark-artwork icons need a light chip
+    // here as well. Styled per menu: an application-wide style sheet would override the palettes
+    // of every widget (tables, tab bar, ...).
+    MenuChipFilter::install(dark);
+
+    // Table colours: only the untouched defaults of the other theme are swapped; colours the user
+    // chose himself are left alone.
+    {
+        const QColor dkBg(35, 35, 38), dkTx(225, 225, 225);
+        const bool atDarkDefaults = (tableBkgdColor == dkBg && tableTextColor == dkTx);
+        const bool atLightDefaults = (tableBkgdColor == QColor(Qt::white)
+                                      && tableTextColor == QColor(Qt::black));
+        if (dark && atLightDefaults) {
+            tableBkgdColor = dkBg;
+            tableTextColor = dkTx;
+            tableHeaderColor = dkTx;
+        } else if (!dark && atDarkDefaults) {
+            tableBkgdColor = QColor(Qt::white);
+            tableTextColor = QColor(Qt::black);
+            tableHeaderColor = QColor(Qt::black);
+        }
+    }
+    for (MyWidget *w : windowsList()) {
+        if (w->inherits("Table"))
+            customTable(static_cast<Table *>(w));
+        else if (w->inherits("Matrix"))
+            applyGridStyle(w, dark);
+    }
+    pluginEvent("theme");
 }
 
 void ApplicationWindow::setPlot3DOptions()
@@ -10251,38 +12568,38 @@ void ApplicationWindow::setPlot3DOptions()
 
 void ApplicationWindow::createActions()
 {
-    actionNewProject = new QAction(QIcon(QPixmap(":/new.xpm")), tr("New &Project"), this);
+    actionNewProject = new QAction(themeIcon("new", ":/new.xpm"), tr("New &Project"), this);
     actionNewProject->setShortcut(tr("Ctrl+N"));
     connect(actionNewProject, SIGNAL(triggered()), this, SLOT(newProject()));
 
-    actionNewGraph = new QAction(QIcon(QPixmap(":/new_graph.xpm")), tr("New &Graph"), this);
+    actionNewGraph = new QAction(themeIcon("new_graph", ":/new_graph.xpm"), tr("New &Graph"), this);
     actionNewGraph->setShortcut(tr("Ctrl+G"));
     connect(actionNewGraph, SIGNAL(triggered()), this, SLOT(newGraph()));
 
-    actionNewNote = new QAction(QIcon(QPixmap(":/new_note.xpm")), tr("New &Note / Script"), this);
+    actionNewNote = new QAction(themeIcon("new_note", ":/new_note.xpm"), tr("New &Note / Script"), this);
     actionNewNote->setShortcut(tr("Ctrl+ALT+N"));
     connect(actionNewNote, SIGNAL(triggered()), this, SLOT(newNote()));
 
-    actionNewTable = new QAction(QIcon(QPixmap(":/table.xpm")), tr("New &Table"), this);
+    actionNewTable = new QAction(themeIcon("table", ":/table.xpm"), tr("New &Table"), this);
     actionNewTable->setShortcut(tr("Ctrl+T"));
     connect(actionNewTable, SIGNAL(triggered()), this, SLOT(newTable()));
 
-    actionNewMatrix = new QAction(QIcon(QPixmap(":/new_matrix.xpm")), tr("New &Matrix"), this);
+    actionNewMatrix = new QAction(themeIcon("new_matrix", ":/new_matrix.xpm"), tr("New &Matrix"), this);
     actionNewMatrix->setShortcut(tr("Ctrl+M"));
     connect(actionNewMatrix, SIGNAL(triggered()), this, SLOT(newMatrix()));
 
     actionNewFunctionPlot =
-            new QAction(QIcon(QPixmap(":/newF.xpm")), tr("New &Function Plot"), this);
+            new QAction(themeIcon("newF", ":/newF.xpm"), tr("New &Function Plot"), this);
     actionNewFunctionPlot->setShortcut(tr("Ctrl+F"));
     connect(actionNewFunctionPlot, SIGNAL(triggered()), this, SLOT(functionDialog()));
 
     actionNewSurfacePlot =
-            new QAction(QIcon(QPixmap(":/newFxy.xpm")), tr("New 3D &Surface Plot"), this);
+            new QAction(themeIcon("newFxy", ":/newFxy.xpm"), tr("New 3D &Surface Plot"), this);
     actionNewSurfacePlot->setShortcut(tr("Ctrl+ALT+Z"));
     connect(actionNewSurfacePlot, SIGNAL(triggered()), this, SLOT(newSurfacePlot()));
 
     // FIXME: "..." should be added before translating, but this would break translations
-    actionOpen = new QAction(QIcon(QPixmap(":/fileopen.xpm")), tr("&Open") + "...", this);
+    actionOpen = new QAction(themeIcon("fileopen", ":/fileopen.xpm"), tr("&Open") + "...", this);
     actionOpen->setShortcut(tr("Ctrl+O"));
     connect(actionOpen, SIGNAL(triggered()), this, SLOT(open()));
 
@@ -10293,7 +12610,7 @@ void ApplicationWindow::createActions()
     actionImportImage = new QAction(tr("Import I&mage..."), this);
     connect(actionImportImage, SIGNAL(triggered()), this, SLOT(importImage()));
 
-    actionSaveProject = new QAction(QIcon(QPixmap(":/filesave.xpm")), tr("&Save Project"), this);
+    actionSaveProject = new QAction(themeIcon("filesave", ":/filesave.xpm"), tr("&Save Project"), this);
     actionSaveProject->setShortcut(tr("Ctrl+S"));
     connect(actionSaveProject, SIGNAL(triggered()), this, SLOT(saveProject()));
     savedProject();
@@ -10302,17 +12619,17 @@ void ApplicationWindow::createActions()
     connect(actionSaveProjectAs, SIGNAL(triggered()), this, SLOT(saveProjectAs()));
 
     actionOpenTemplate =
-            new QAction(QIcon(QPixmap(":/open_template.xpm")), tr("Open Temp&late..."), this);
+            new QAction(themeIcon("open_template", ":/open_template.xpm"), tr("Open Temp&late..."), this);
     connect(actionOpenTemplate, SIGNAL(triggered()), this, SLOT(openTemplate()));
 
     actionSaveTemplate =
-            new QAction(QIcon(QPixmap(":/save_template.xpm")), tr("Save As &Template..."), this);
+            new QAction(themeIcon("save_template", ":/save_template.xpm"), tr("Save As &Template..."), this);
     connect(actionSaveTemplate, SIGNAL(triggered()), this, SLOT(saveAsTemplate()));
 
     actionSaveNote = new QAction(tr("Save Note As..."), this);
     connect(actionSaveNote, SIGNAL(triggered()), this, SLOT(saveNoteAs()));
 
-    actionLoad = new QAction(QIcon(QPixmap(":/import.xpm")), tr("&Import ASCII..."), this);
+    actionLoad = new QAction(themeIcon("import", ":/import.xpm"), tr("&Import text / CSV..."), this);
     connect(actionLoad, SIGNAL(triggered()), this, SLOT(importASCII()));
 
     actionUndo = new QAction(IconLoader::load("edit-undo"), tr("&Undo"), this);
@@ -10325,7 +12642,7 @@ void ApplicationWindow::createActions()
     connect(actionRedo, SIGNAL(triggered()), this, SLOT(redo()));
     actionRedo->setEnabled(false);
 
-    actionCopyWindow = new QAction(QIcon(QPixmap(":/duplicate.xpm")), tr("&Duplicate"), this);
+    actionCopyWindow = new QAction(themeIcon("duplicate", ":/duplicate.xpm"), tr("&Duplicate"), this);
     connect(actionCopyWindow, SIGNAL(triggered()), this, SLOT(clone()));
 
     actionCutSelection = new QAction(IconLoader::load("edit-cut"), tr("Cu&t Selection"), this);
@@ -10342,16 +12659,17 @@ void ApplicationWindow::createActions()
     connect(actionPasteSelection, SIGNAL(triggered()), this, SLOT(pasteSelection()));
 
     actionClearSelection =
-            new QAction(QIcon(QPixmap(":/erase.xpm")), tr("&Delete Selection"), this);
+            new QAction(themeIcon("erase", ":/erase.xpm"), tr("&Delete Selection"), this);
     actionClearSelection->setShortcut(tr("Del", "delete key"));
+    actionClearSelection->setAutoRepeat(false); // a held key must not delete window after window
     connect(actionClearSelection, SIGNAL(triggered()), this, SLOT(clearSelection()));
 
-    locktoolbar = new QAction(QIcon(QPixmap(":/unlock.xpm")), tr("&Lock Toolbars"), this);
+    locktoolbar = new QAction(themeIcon("unlock", ":/unlock.xpm"), tr("&Lock Toolbars"), this);
     locktoolbar->setCheckable(true);
     connect(locktoolbar, SIGNAL(toggled(bool)), this, SLOT(lockToolbar(bool)));
 
     actionShowExplorer = explorerWindow.toggleViewAction();
-    actionShowExplorer->setIcon(QPixmap(":/folder.xpm"));
+    actionShowExplorer->setIcon(themeIcon("folder", ":/folder.xpm"));
     actionShowExplorer->setShortcut(tr("Ctrl+E"));
 
     actionShowLog = logWindow.toggleViewAction();
@@ -10364,18 +12682,18 @@ void ApplicationWindow::createActions()
     actionShowConsole = consoleWindow.toggleViewAction();
 #endif
 
-    actionAddLayer = new QAction(QIcon(QPixmap(":/newLayer.xpm")), tr("Add La&yer"), this);
+    actionAddLayer = new QAction(themeIcon("newLayer", ":/newLayer.xpm"), tr("Add La&yer"), this);
     actionAddLayer->setShortcut(tr("ALT+L"));
     connect(actionAddLayer, SIGNAL(triggered()), this, SLOT(addLayer()));
 
     // FIXME: "..." should be added before translating, but this would break translations
     actionShowLayerDialog =
-            new QAction(QIcon(QPixmap(":/arrangeLayers.xpm")), tr("Arran&ge Layers") + "...", this);
+            new QAction(themeIcon("arrangeLayers", ":/arrangeLayers.xpm"), tr("Arran&ge Layers") + "...", this);
     actionShowLayerDialog->setShortcut(tr("ALT+A"));
     connect(actionShowLayerDialog, SIGNAL(triggered()), this, SLOT(showLayerDialog()));
 
     actionAutomaticLayout =
-            new QAction(QIcon(QPixmap(":/auto_layout.xpm")), tr("Automatic Layout"), this);
+            new QAction(themeIcon("auto_layout", ":/auto_layout.xpm"), tr("Automatic Layout"), this);
     connect(actionAutomaticLayout, SIGNAL(triggered()), this, SLOT(autoArrangeLayers()));
 
     // FIXME: "..." should be added before translating, but this would break translations
@@ -10389,12 +12707,12 @@ void ApplicationWindow::createActions()
     connect(actionExportAllGraphs, SIGNAL(triggered()), this, SLOT(exportAllGraphs()));
 
     // FIXME: "..." should be added before translating, but this would break translations
-    actionExportPDF = new QAction(QIcon(QPixmap(":/pdf.xpm")), tr("&Export PDF") + "...", this);
+    actionExportPDF = new QAction(themeIcon("pdf", ":/pdf.xpm"), tr("&Export PDF") + "...", this);
     actionExportPDF->setShortcut(tr("Ctrl+Alt+P"));
     connect(actionExportPDF, SIGNAL(triggered()), this, SLOT(exportPDF()));
 
     // FIXME: "..." should be added before translating, but this would break translations
-    actionPrint = new QAction(QIcon(QPixmap(":/fileprint.xpm")), tr("&Print") + "...", this);
+    actionPrint = new QAction(themeIcon("fileprint", ":/fileprint.xpm"), tr("&Print") + "...", this);
     actionPrint->setShortcut(tr("Ctrl+P"));
     connect(actionPrint, SIGNAL(triggered()), this, SLOT(print()));
 
@@ -10402,10 +12720,11 @@ void ApplicationWindow::createActions()
     connect(actionPrintAllPlots, SIGNAL(triggered()), this, SLOT(printAllPlots()));
 
     // FIXME: "..." should be added before translating, but this would break translations
-    actionShowExportASCIIDialog = new QAction(tr("E&xport ASCII") + "...", this);
+    actionShowExportASCIIDialog = new QAction(themeIcon("export-table", ":/export-table.png"),
+                                             tr("E&xport table to text / CSV") + "...", this);
     connect(actionShowExportASCIIDialog, SIGNAL(triggered()), this, SLOT(showExportASCIIDialog()));
 
-    actionCloseAllWindows = new QAction(QIcon(QPixmap(":/quit.xpm")), tr("&Quit"), this);
+    actionCloseAllWindows = new QAction(themeIcon("quit", ":/quit.xpm"), tr("&Quit"), this);
     actionCloseAllWindows->setShortcut(tr("Ctrl+Q"));
     connect(actionCloseAllWindows, SIGNAL(triggered()), qApp, SLOT(closeAllWindows()));
 
@@ -10413,12 +12732,12 @@ void ApplicationWindow::createActions()
     connect(actionClearLogInfo, SIGNAL(triggered()), this, SLOT(clearLogInfo()));
 
     actionDeleteFitTables =
-            new QAction(QIcon(QPixmap(":/close.xpm")), tr("Delete &Fit Tables"), this);
+            new QAction(themeIcon("close", ":/close.xpm"), tr("Delete &Fit Tables"), this);
     connect(actionDeleteFitTables, SIGNAL(triggered()), this, SLOT(deleteFitTables()));
 
     // FIXME: "..." should be added before translating, but this would break translations
     actionShowPlotWizard =
-            new QAction(QIcon(QPixmap(":/wizard.xpm")), tr("Plot &Wizard") + "...", this);
+            new QAction(themeIcon("wizard", ":/wizard.xpm"), tr("Plot &Wizard") + "...", this);
     actionShowPlotWizard->setShortcut(tr("Ctrl+Alt+W"));
     connect(actionShowPlotWizard, SIGNAL(triggered()), this, SLOT(showPlotWizard()));
 
@@ -10426,133 +12745,133 @@ void ApplicationWindow::createActions()
     connect(actionShowConfigureDialog, SIGNAL(triggered()), this, SLOT(showPreferencesDialog()));
 
     actionShowCurvesDialog =
-            new QAction(QIcon(QPixmap(":/curves.xpm")), tr("Add/Remove &Curve..."), this);
+            new QAction(themeIcon("curves", ":/curves.xpm"), tr("Add/Remove &Curve..."), this);
     actionShowCurvesDialog->setShortcut(tr("ALT+C"));
     connect(actionShowCurvesDialog, SIGNAL(triggered()), this, SLOT(showCurvesDialog()));
 
     actionAddErrorBars =
-            new QAction(QIcon(QPixmap(":/yerror.xpm")), tr("Add &Error Bars..."), this);
+            new QAction(themeIcon("yerror", ":/yerror.xpm"), tr("Add &Error Bars..."), this);
     actionAddErrorBars->setShortcut(tr("Ctrl+B"));
     connect(actionAddErrorBars, SIGNAL(triggered()), this, SLOT(addErrorBars()));
 
-    actionAddFunctionCurve = new QAction(QIcon(QPixmap(":/fx.xpm")), tr("Add &Function..."), this);
+    actionAddFunctionCurve = new QAction(themeIcon("fx", ":/fx.xpm"), tr("Add &Function..."), this);
     actionAddFunctionCurve->setShortcut(tr("Ctrl+Alt+F"));
     connect(actionAddFunctionCurve, SIGNAL(triggered()), this, SLOT(addFunctionCurve()));
 
-    actionUnzoom = new QAction(QIcon(QPixmap(":/unzoom.xpm")), tr("&Rescale to Show All"), this);
+    actionUnzoom = new QAction(themeIcon("unzoom", ":/unzoom.xpm"), tr("&Rescale to Show All"), this);
     actionUnzoom->setShortcut(tr("Ctrl+Shift+R"));
     connect(actionUnzoom, SIGNAL(triggered()), this, SLOT(setAutoScale()));
 
-    actionNewLegend = new QAction(QIcon(QPixmap(":/legend.xpm")), tr("New &Legend"), this);
+    actionNewLegend = new QAction(themeIcon("legend", ":/legend.xpm"), tr("New &Legend"), this);
     actionNewLegend->setShortcut(tr("Ctrl+L"));
     connect(actionNewLegend, SIGNAL(triggered()), this, SLOT(newLegend()));
 
-    actionTimeStamp = new QAction(QIcon(QPixmap(":/clock.xpm")), tr("Add Time Stamp"), this);
+    actionTimeStamp = new QAction(themeIcon("clock", ":/clock.xpm"), tr("Add Time Stamp"), this);
     actionTimeStamp->setShortcut(tr("Ctrl+ALT+T"));
     connect(actionTimeStamp, SIGNAL(triggered()), this, SLOT(addTimeStamp()));
 
-    actionAddImage = new QAction(QIcon(QPixmap(":/monalisa.xpm")), tr("Add &Image"), this);
+    actionAddImage = new QAction(themeIcon("monalisa", ":/monalisa.xpm"), tr("Add &Image"), this);
     actionAddImage->setShortcut(tr("ALT+I"));
     connect(actionAddImage, SIGNAL(triggered()), this, SLOT(addImage()));
 
     d_plot_mapper = new QSignalMapper;
-    connect(d_plot_mapper, SIGNAL(mapped(int)), this, SLOT(selectPlotType(int)));
+    connect(d_plot_mapper, SIGNAL(mappedInt(int)), this, SLOT(selectPlotType(int)));
 
-    actionPlotL = new QAction(QIcon(QPixmap(":/lPlot.xpm")), tr("&Line"), this);
+    actionPlotL = new QAction(themeIcon("lPlot", ":/lPlot.xpm"), tr("&Line"), this);
     connect(actionPlotL, SIGNAL(triggered()), d_plot_mapper, SLOT(map()));
     d_plot_mapper->setMapping(actionPlotL, Graph::Line);
 
-    actionPlotP = new QAction(QIcon(QPixmap(":/pPlot.xpm")), tr("&Scatter"), this);
+    actionPlotP = new QAction(themeIcon("pPlot", ":/pPlot.xpm"), tr("&Scatter"), this);
     connect(actionPlotP, SIGNAL(triggered()), d_plot_mapper, SLOT(map()));
     d_plot_mapper->setMapping(actionPlotP, Graph::Scatter);
 
-    actionPlotLP = new QAction(QIcon(QPixmap(":/lpPlot.xpm")), tr("Line + S&ymbol"), this);
+    actionPlotLP = new QAction(themeIcon("lpPlot", ":/lpPlot.xpm"), tr("Line + S&ymbol"), this);
     connect(actionPlotLP, SIGNAL(triggered()), d_plot_mapper, SLOT(map()));
     d_plot_mapper->setMapping(actionPlotLP, Graph::LineSymbols);
 
     actionPlotVerticalDropLines =
-            new QAction(QIcon(QPixmap(":/dropLines.xpm")), tr("Vertical &Drop Lines"), this);
+            new QAction(themeIcon("dropLines", ":/dropLines.xpm"), tr("Vertical &Drop Lines"), this);
     connect(actionPlotVerticalDropLines, SIGNAL(triggered()), d_plot_mapper, SLOT(map()));
     d_plot_mapper->setMapping(actionPlotVerticalDropLines, Graph::VerticalDropLines);
 
-    actionPlotSpline = new QAction(QIcon(QPixmap(":/spline.xpm")), tr("&Spline"), this);
+    actionPlotSpline = new QAction(themeIcon("spline", ":/spline.xpm"), tr("&Spline"), this);
     connect(actionPlotSpline, SIGNAL(triggered()), d_plot_mapper, SLOT(map()));
     d_plot_mapper->setMapping(actionPlotSpline, Graph::Spline);
 
-    actionPlotHorSteps = new QAction(QPixmap(":/hor_steps.xpm"), tr("&Horizontal Steps"), this);
+    actionPlotHorSteps = new QAction(themeIcon("hor_steps", ":/hor_steps.xpm"), tr("&Horizontal Steps"), this);
     connect(actionPlotHorSteps, SIGNAL(triggered()), d_plot_mapper, SLOT(map()));
     d_plot_mapper->setMapping(actionPlotHorSteps, Graph::HorizontalSteps);
 
     actionPlotVertSteps =
-            new QAction(QIcon(QPixmap(":/vert_steps.xpm")), tr("&Vertical Steps"), this);
+            new QAction(themeIcon("vert_steps", ":/vert_steps.xpm"), tr("&Vertical Steps"), this);
     connect(actionPlotVertSteps, SIGNAL(triggered()), d_plot_mapper, SLOT(map()));
     d_plot_mapper->setMapping(actionPlotVertSteps, Graph::VerticalSteps);
 
     actionPlotVerticalBars =
-            new QAction(QIcon(QPixmap(":/vertBars.xpm")), tr("&Vertical Bars"), this);
+            new QAction(themeIcon("vertBars", ":/vertBars.xpm"), tr("&Vertical Bars"), this);
     connect(actionPlotVerticalBars, SIGNAL(triggered()), d_plot_mapper, SLOT(map()));
     d_plot_mapper->setMapping(actionPlotVerticalBars, Graph::VerticalBars);
 
     actionPlotHorizontalBars =
-            new QAction(QIcon(QPixmap(":/hBars.xpm")), tr("&Horizontal Bars"), this);
+            new QAction(themeIcon("hBars", ":/hBars.xpm"), tr("&Horizontal Bars"), this);
     connect(actionPlotHorizontalBars, SIGNAL(triggered()), d_plot_mapper, SLOT(map()));
     d_plot_mapper->setMapping(actionPlotHorizontalBars, Graph::HorizontalBars);
 
-    actionPlotArea = new QAction(QIcon(QPixmap(":/area.xpm")), tr("&Area"), this);
+    actionPlotArea = new QAction(themeIcon("area", ":/area.xpm"), tr("&Area"), this);
     connect(actionPlotArea, SIGNAL(triggered()), d_plot_mapper, SLOT(map()));
     d_plot_mapper->setMapping(actionPlotArea, Graph::Area);
 
-    actionPlotPie = new QAction(QIcon(QPixmap(":/pie.xpm")), tr("&Pie"), this);
+    actionPlotPie = new QAction(themeIcon("pie", ":/pie.xpm"), tr("&Pie"), this);
     connect(actionPlotPie, SIGNAL(triggered()), this, SLOT(plotPie()));
 
-    actionPlotVectXYAM = new QAction(QIcon(QPixmap(":/vectXYAM.xpm")), tr("Vectors XY&AM"), this);
+    actionPlotVectXYAM = new QAction(themeIcon("vectXYAM", ":/vectXYAM.xpm"), tr("Vectors XY&AM"), this);
     connect(actionPlotVectXYAM, SIGNAL(triggered()), this, SLOT(plotVectXYAM()));
 
-    actionPlotVectXYXY = new QAction(QIcon(QPixmap(":/vectXYXY.xpm")), tr("Vectors &XYXY"), this);
+    actionPlotVectXYXY = new QAction(themeIcon("vectXYXY", ":/vectXYXY.xpm"), tr("Vectors &XYXY"), this);
     connect(actionPlotVectXYXY, SIGNAL(triggered()), this, SLOT(plotVectXYXY()));
 
-    actionPlotHistogram = new QAction(QIcon(QPixmap(":/histogram.xpm")), tr("&Histogram"), this);
+    actionPlotHistogram = new QAction(themeIcon("histogram", ":/histogram.xpm"), tr("&Histogram"), this);
     connect(actionPlotHistogram, SIGNAL(triggered()), d_plot_mapper, SLOT(map()));
     d_plot_mapper->setMapping(actionPlotHistogram, Graph::Histogram);
 
     actionPlotStackedHistograms =
-            new QAction(QIcon(QPixmap(":/stacked_hist.xpm")), tr("&Stacked Histogram"), this);
+            new QAction(themeIcon("stacked_hist", ":/stacked_hist.xpm"), tr("&Stacked Histogram"), this);
     connect(actionPlotStackedHistograms, SIGNAL(triggered()), this, SLOT(plotStackedHistograms()));
 
     actionPlot2VerticalLayers =
-            new QAction(QIcon(QPixmap(":/panel_v2.xpm")), tr("&Vertical 2 Layers"), this);
+            new QAction(themeIcon("panel_v2", ":/panel_v2.xpm"), tr("&Vertical 2 Layers"), this);
     connect(actionPlot2VerticalLayers, SIGNAL(triggered()), this, SLOT(plot2VerticalLayers()));
 
     actionPlot2HorizontalLayers =
-            new QAction(QIcon(QPixmap(":/panel_h2.xpm")), tr("&Horizontal 2 Layers"), this);
+            new QAction(themeIcon("panel_h2", ":/panel_h2.xpm"), tr("&Horizontal 2 Layers"), this);
     connect(actionPlot2HorizontalLayers, SIGNAL(triggered()), this, SLOT(plot2HorizontalLayers()));
 
-    actionPlot4Layers = new QAction(QIcon(QPixmap(":/panel_4.xpm")), tr("&4 Layers"), this);
+    actionPlot4Layers = new QAction(themeIcon("panel_4", ":/panel_4.xpm"), tr("&4 Layers"), this);
     connect(actionPlot4Layers, SIGNAL(triggered()), this, SLOT(plot4Layers()));
 
     actionPlotStackedLayers =
-            new QAction(QIcon(QPixmap(":/stacked.xpm")), tr("&Stacked Layers"), this);
+            new QAction(themeIcon("stacked", ":/stacked.xpm"), tr("&Stacked Layers"), this);
     connect(actionPlotStackedLayers, SIGNAL(triggered()), this, SLOT(plotStackedLayers()));
 
-    actionPlot3DRibbon = new QAction(QIcon(QPixmap(":/ribbon.xpm")), tr("&Ribbon"), this);
+    actionPlot3DRibbon = new QAction(themeIcon("ribbon", ":/ribbon.xpm"), tr("&Ribbon"), this);
     connect(actionPlot3DRibbon, SIGNAL(triggered()), this, SLOT(plot3DRibbon()));
 
-    actionPlot3DBars = new QAction(QIcon(QPixmap(":/bars.xpm")), tr("&Bars"), this);
+    actionPlot3DBars = new QAction(themeIcon("bars", ":/bars.xpm"), tr("&Bars"), this);
     connect(actionPlot3DBars, SIGNAL(triggered()), this, SLOT(plot3DBars()));
 
-    actionPlot3DScatter = new QAction(QIcon(QPixmap(":/scatter.xpm")), tr("&Scatter"), this);
+    actionPlot3DScatter = new QAction(themeIcon("scatter", ":/scatter.xpm"), tr("&Scatter"), this);
     connect(actionPlot3DScatter, SIGNAL(triggered()), this, SLOT(plot3DScatter()));
 
     actionPlot3DTrajectory =
-            new QAction(QIcon(QPixmap(":/trajectory.xpm")), tr("&Trajectory"), this);
+            new QAction(themeIcon("trajectory", ":/trajectory.xpm"), tr("&Trajectory"), this);
     connect(actionPlot3DTrajectory, SIGNAL(triggered()), this, SLOT(plot3DTrajectory()));
 
     actionShowColStatistics =
-            new QAction(QIcon(QPixmap(":/col_stat.xpm")), tr("Statistics on &Columns"), this);
+            new QAction(themeIcon("col_stat", ":/col_stat.xpm"), tr("Statistics on &Columns"), this);
     connect(actionShowColStatistics, SIGNAL(triggered()), this, SLOT(showColStatistics()));
 
     actionShowRowStatistics =
-            new QAction(QIcon(QPixmap(":/stat_rows.xpm")), tr("Statistics on &Rows"), this);
+            new QAction(themeIcon("stat_rows", ":/stat_rows.xpm"), tr("Statistics on &Rows"), this);
     connect(actionShowRowStatistics, SIGNAL(triggered()), this, SLOT(showRowStatistics()));
 
     actionShowIntDialog = new QAction(tr("&Integrate ..."), this);
@@ -10635,11 +12954,10 @@ void ApplicationWindow::createActions()
     connect(actionShowTitleDialog, SIGNAL(triggered()), this, SLOT(showTitleDialog()));
 
     actionAbout = new QAction(tr("&About SciDAVis"), this);
-    actionAbout->setShortcut(tr("F1"));
     connect(actionAbout, SIGNAL(triggered()), this, SLOT(about()));
 
     actionShowHelp = new QAction(tr("&Help"), this);
-    actionShowHelp->setShortcut(tr("Ctrl+H"));
+    actionShowHelp->setShortcut(tr("F1"));
     connect(actionShowHelp, SIGNAL(triggered()), this, SLOT(showHelp()));
 
 #ifdef DYNAMIC_MANUAL_PATH
@@ -10650,16 +12968,17 @@ void ApplicationWindow::createActions()
     actionRename = new QAction(tr("&Rename Window"), this);
     connect(actionRename, SIGNAL(triggered()), this, SLOT(renameActiveWindow()));
 
-    actionCloseWindow = new QAction(QIcon(QPixmap(":/close.xpm")), tr("Close &Window"), this);
+    actionCloseWindow = new QAction(themeIcon("close", ":/close.xpm"), tr("Close &Window"), this);
     actionCloseWindow->setShortcut(tr("Ctrl+W"));
+    addAction(actionCloseWindow); // the keys work before the menu "Windows" is opened for the first time
     connect(actionCloseWindow, SIGNAL(triggered()), this, SLOT(closeActiveWindow()));
 
-    actionDeleteLayer = new QAction(QIcon(QPixmap(":/erase.xpm")), tr("&Remove Layer"), this);
+    actionDeleteLayer = new QAction(themeIcon("erase", ":/erase.xpm"), tr("&Remove Layer"), this);
     actionDeleteLayer->setShortcut(tr("Alt+R"));
     connect(actionDeleteLayer, SIGNAL(triggered()), this, SLOT(deleteLayer()));
 
     actionResizeActiveWindow =
-            new QAction(QIcon(QPixmap(":/resize.xpm")), tr("Window &Geometry..."), this);
+            new QAction(themeIcon("resize", ":/resize.xpm"), tr("Window &Geometry..."), this);
     connect(actionResizeActiveWindow, SIGNAL(triggered()), this, SLOT(resizeActiveWindow()));
 
     actionHideActiveWindow = new QAction(tr("&Hide Window"), this);
@@ -10669,7 +12988,7 @@ void ApplicationWindow::createActions()
     connect(actionShowMoreWindows, SIGNAL(triggered()), this, SLOT(showMoreWindows()));
 
     actionPixelLineProfile =
-            new QAction(QIcon(QPixmap(":/pixelProfile.xpm")), tr("&View Pixel Line Profile"), this);
+            new QAction(themeIcon("pixelProfile", ":/pixelProfile.xpm"), tr("&View Pixel Line Profile"), this);
     connect(actionPixelLineProfile, SIGNAL(triggered()), this, SLOT(pixelLineProfile()));
 
     actionIntensityTable = new QAction(tr("&Intensity Table"), this);
@@ -10693,14 +13012,14 @@ void ApplicationWindow::createActions()
     actionMaximizeWindow = new QAction(tr("Ma&ximize Window"), this);
     connect(actionMaximizeWindow, SIGNAL(triggered()), this, SLOT(maximizeWindow()));
 
-    actionResizeWindow = new QAction(QIcon(QPixmap(":/resize.xpm")), tr("Re&size Window..."), this);
+    actionResizeWindow = new QAction(themeIcon("resize", ":/resize.xpm"), tr("Re&size Window..."), this);
     connect(actionResizeWindow, SIGNAL(triggered()), this, SLOT(resizeWindow()));
 
-    actionPrintWindow = new QAction(QIcon(QPixmap(":/fileprint.xpm")), tr("&Print Window"), this);
+    actionPrintWindow = new QAction(themeIcon("fileprint", ":/fileprint.xpm"), tr("&Print Window"), this);
     connect(actionPrintWindow, SIGNAL(triggered()), this, SLOT(printWindow()));
 
     actionShowPlotGeometryDialog =
-            new QAction(QIcon(QPixmap(":/resize.xpm")), tr("&Layer Geometry"), this);
+            new QAction(themeIcon("resize", ":/resize.xpm"), tr("&Layer Geometry"), this);
     connect(actionShowPlotGeometryDialog, SIGNAL(triggered()), this,
             SLOT(showPlotGeometryDialog()));
 
@@ -10723,28 +13042,28 @@ void ApplicationWindow::createActions()
     connect(actionConvertTable, SIGNAL(triggered()), this, SLOT(convertTableToMatrix()));
 
     actionPlot3DWireFrame =
-            new QAction(QIcon(QPixmap(":/lineMesh.xpm")), tr("3D &Wire Frame"), this);
+            new QAction(themeIcon("lineMesh", ":/lineMesh.xpm"), tr("3D &Wire Frame"), this);
     connect(actionPlot3DWireFrame, SIGNAL(triggered()), this, SLOT(plot3DWireframe()));
 
     actionPlot3DHiddenLine =
-            new QAction(QIcon(QPixmap(":/grid_only.xpm")), tr("3D &Hidden Line"), this);
+            new QAction(themeIcon("grid_only", ":/grid_only.xpm"), tr("3D &Hidden Line"), this);
     connect(actionPlot3DHiddenLine, SIGNAL(triggered()), this, SLOT(plot3DHiddenLine()));
 
-    actionPlot3DPolygons = new QAction(QIcon(QPixmap(":/no_grid.xpm")), tr("3D &Polygons"), this);
+    actionPlot3DPolygons = new QAction(themeIcon("no_grid", ":/no_grid.xpm"), tr("3D &Polygons"), this);
     connect(actionPlot3DPolygons, SIGNAL(triggered()), this, SLOT(plot3DPolygons()));
 
     actionPlot3DWireSurface =
-            new QAction(QIcon(QPixmap(":/grid_poly.xpm")), tr("3D Wire &Surface"), this);
+            new QAction(themeIcon("grid_poly", ":/grid_poly.xpm"), tr("3D Wire &Surface"), this);
     connect(actionPlot3DWireSurface, SIGNAL(triggered()), this, SLOT(plot3DWireSurface()));
 
     actionColorMap =
-            new QAction(QIcon(QPixmap(":/color_map.xpm")), tr("Contour - &Color Fill"), this);
+            new QAction(themeIcon("color_map", ":/color_map.xpm"), tr("Contour - &Color Fill"), this);
     connect(actionColorMap, SIGNAL(triggered()), this, SLOT(plotColorMap()));
 
-    actionContourMap = new QAction(QIcon(QPixmap(":/contour_map.xpm")), tr("Contour &Lines"), this);
+    actionContourMap = new QAction(themeIcon("contour_map", ":/contour_map.xpm"), tr("Contour &Lines"), this);
     connect(actionContourMap, SIGNAL(triggered()), this, SLOT(plotContour()));
 
-    actionGrayMap = new QAction(QIcon(QPixmap(":/gray_map.xpm")), tr("&Gray Scale Map"), this);
+    actionGrayMap = new QAction(themeIcon("gray_map", ":/gray_map.xpm"), tr("&Gray Scale Map"), this);
     connect(actionGrayMap, SIGNAL(triggered()), this, SLOT(plotGrayScale()));
 
     actionCorrelate = new QAction(tr("Co&rrelate"), this);
@@ -10765,7 +13084,7 @@ void ApplicationWindow::createActions()
     actionTranslateVert = new QAction(tr("&Vertical"), this);
     connect(actionTranslateVert, SIGNAL(triggered()), this, SLOT(translateCurveVert()));
 
-    actionBoxPlot = new QAction(QIcon(QPixmap(":/boxPlot.xpm")), tr("&Box Plot"), this);
+    actionBoxPlot = new QAction(themeIcon("boxPlot", ":/boxPlot.xpm"), tr("&Box Plot"), this);
     connect(actionBoxPlot, SIGNAL(triggered()), d_plot_mapper, SLOT(map()));
     d_plot_mapper->setMapping(actionBoxPlot, Graph::Box);
 
@@ -10783,7 +13102,7 @@ void ApplicationWindow::createActions()
     actionHomePage = new QAction(tr("&SciDAVis Homepage"), this);
     connect(actionHomePage, SIGNAL(triggered()), this, SLOT(showHomePage()));
 
-    actionHelpForums = new QAction(tr("SciDAVis &Forums"), this);
+    actionHelpForums = new QAction(tr("Questions and &Ideas (GitHub)"), this);
     connect(actionHelpForums, SIGNAL(triggered()), this, SLOT(showForums()));
 
     actionHelpBugReports = new QAction(tr("Report a &Bug"), this);
@@ -10801,6 +13120,17 @@ void ApplicationWindow::createActions()
 
     actionRestartScripting = new QAction(tr("&Restart Scripting"), this);
     connect(actionRestartScripting, SIGNAL(triggered()), this, SLOT(restartScriptingEnv()));
+
+#ifdef SCRIPTING_PYTHON
+    if (PythonScripting::available()) {
+        actionManagePlugins = new QAction(this);
+        connect(actionManagePlugins, &QAction::triggered, this, &ApplicationWindow::showPluginDialog);
+        pluginsMenu = new QMenu(this);
+        loadPlugins();
+    }
+#endif
+
+    createExtras();
 
     actionNoteExecute = new QAction(tr("E&xecute"), this);
     actionNoteExecute->setShortcut(tr("Ctrl+J"));
@@ -10823,7 +13153,7 @@ void ApplicationWindow::createActions()
     actionEditCurveRange = new QAction(tr("Edit &Range..."), this);
     connect(actionEditCurveRange, SIGNAL(triggered()), this, SLOT(showCurveRangeDialog()));
 
-    actionRemoveCurve = new QAction(QPixmap(":/close.xpm"), tr("&Delete"), this);
+    actionRemoveCurve = new QAction(themeIcon("close", ":/close.xpm"), tr("&Delete"), this);
     connect(actionRemoveCurve, SIGNAL(triggered()), this, SLOT(removeCurve()));
 
     actionHideCurve = new QAction(tr("&Hide"), this);
@@ -10907,7 +13237,7 @@ void ApplicationWindow::translateActionsStrings()
     actionSaveTemplate->setText(tr("Save As &Template..."));
     actionSaveTemplate->setToolTip(tr("Save window as template"));
 
-    actionLoad->setText(tr("&Import ASCII..."));
+    actionLoad->setText(tr("&Import text / CSV..."));
     actionLoad->setToolTip(tr("Import data file(s)"));
     actionLoad->setShortcut(tr("Ctrl+K"));
 
@@ -10946,7 +13276,7 @@ void ApplicationWindow::translateActionsStrings()
     actionShowLog->setToolTip(tr("Show analysis results"));
 
 #ifdef SCRIPTING_CONSOLE
-    actionShowConsole->setText(tr("&Console"));
+    actionShowConsole->setText(tr("&Scripting Console"));
     actionShowConsole->setToolTip(tr("Show Scripting console"));
 #endif
 
@@ -10961,6 +13291,30 @@ void ApplicationWindow::translateActionsStrings()
 
     actionAutomaticLayout->setText(tr("Automatic Layout"));
     actionAutomaticLayout->setToolTip(tr("Automatic Layout"));
+
+    // widgets that were given their text once, when the tool bar was made
+    if (auto *b = findChild<QToolButton *>("btnNewAspect"))
+        b->setToolTip(tr("New Aspect"));
+    if (auto *a = findChild<QAction *>("newPyScript"))
+        a->setText(tr("New &Python script (.py)"));
+    if (auto *a = findChild<QAction *>("newMdNote"))
+        a->setText(tr("New &Markdown note (.md)"));
+    if (auto *a = findChild<QAction *>("expImage"))
+        a->setText(tr("Graph as image or SVG (PNG, JPG, SVG ...)") + "...");
+    if (auto *a = findChild<QAction *>("expAll"))
+        a->setText(tr("All graphs") + "...");
+    if (auto *a = findChild<QAction *>("expPgf"))
+        a->setText(tr("To &pgfplots (.tex)..."));
+    if (auto *a = findChild<QAction *>("expGnuplot"))
+        a->setText(tr("To &gnuplot script..."));
+    if (auto *a = findChild<QAction *>("menuPgf"))
+        a->setText(tr("To &pgfplots (.tex)..."));
+    if (auto *a = findChild<QAction *>("menuGnuplot"))
+        a->setText(tr("To &gnuplot script..."));
+    if (auto *a = findChild<QAction *>("menuOpenGnuplot"))
+        a->setText(tr("&Open in gnuplot"));
+    locktoolbar->setText(tr("&Lock Toolbars"));
+    actionShowHistory->setText(tr("Undo/Redo &History"));
 
     // FIXME: "..." should be added before translating, but this would break translations
     actionExportGraph->setText(tr("&Current") + "...");
@@ -10985,7 +13339,7 @@ void ApplicationWindow::translateActionsStrings()
     // FIXME: "..." should be added before translating, but this would break translations
     actionPrintAllPlots->setText(tr("Print All Plo&ts") + "...");
     // FIXME: "..." should be added before translating, but this would break translations
-    actionShowExportASCIIDialog->setText(tr("E&xport ASCII") + "...");
+    actionShowExportASCIIDialog->setText(tr("E&xport table to text / CSV") + "...");
 
     actionCloseAllWindows->setText(tr("&Quit"));
     actionCloseAllWindows->setShortcut(tr("Ctrl+Q"));
@@ -11124,10 +13478,9 @@ void ApplicationWindow::translateActionsStrings()
     actionShowTitleDialog->setText(tr("&Title ..."));
 
     actionAbout->setText(tr("&About SciDAVis"));
-    actionAbout->setShortcut(tr("F1"));
 
     actionShowHelp->setText(tr("&Help"));
-    actionShowHelp->setShortcut(tr("Ctrl+H"));
+    actionShowHelp->setShortcut(tr("F1"));
 
 #ifdef DYNAMIC_MANUAL_PATH
     actionChooseHelpFolder->setText(tr("&Choose Help Folder..."));
@@ -11181,7 +13534,7 @@ void ApplicationWindow::translateActionsStrings()
 #ifdef SEARCH_FOR_UPDATES
     actionCheckUpdates->setText(tr("Search for &Updates"));
 #endif
-    actionHelpForums->setText(tr("Visit SciDAVis &Forums"));
+    actionHelpForums->setText(tr("Questions and &Ideas (GitHub)"));
     actionHelpBugReports->setText(tr("Report a &Bug"));
 #ifdef DOWNLOAD_LINKS
     actionDownloadManual->setText(tr("Download &Manual"));
@@ -11191,6 +13544,8 @@ void ApplicationWindow::translateActionsStrings()
     actionScriptingLang->setText(tr("Scripting &Language"));
 #endif
     actionRestartScripting->setText(tr("&Restart Scripting"));
+    translateExtras();
+    loadPlugins();
 
     actionNoteExecute->setText(tr("E&xecute"));
     actionNoteExecute->setShortcut(tr("Ctrl+J"));
@@ -11351,10 +13706,14 @@ Graph3D *ApplicationWindow::openMatrixPlot3D(const QString &caption, const QStri
     if (!m)
         return 0;
 
+    QString label = caption;
+    if (alreadyUsedName(label)) // an appended project
+        label = generateUniqueName(tr("Graph"));
+
     Graph3D *plot = new Graph3D("", &d_workspace, 0, Qt::Widget);
     plot->setAttribute(Qt::WA_DeleteOnClose);
-    plot->setWindowTitle(caption);
-    plot->setName(caption);
+    plot->setWindowTitle(label);
+    plot->setName(label);
     plot->addMatrixData(m, xl, xr, yl, yr, zl, zr);
     plot->update();
 
@@ -11364,7 +13723,7 @@ Graph3D *ApplicationWindow::openMatrixPlot3D(const QString &caption, const QStri
 
 void ApplicationWindow::plot3DMatrix(int style)
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("Matrix"))
+    if (!currentWindow() || !currentWindow()->inherits("Matrix"))
         return;
 
     QApplication::setOverrideCursor(Qt::WaitCursor);
@@ -11372,7 +13731,7 @@ void ApplicationWindow::plot3DMatrix(int style)
 
     Graph3D *plot = new Graph3D("", &d_workspace, 0);
     plot->setAttribute(Qt::WA_DeleteOnClose);
-    plot->addMatrixData((Matrix *)d_workspace.activeSubWindow());
+    plot->addMatrixData((Matrix *)currentWindow());
     plot->customPlotStyle(style);
     customPlot3D(plot);
     plot->update();
@@ -11388,10 +13747,10 @@ void ApplicationWindow::plot3DMatrix(int style)
 
 void ApplicationWindow::plotGrayScale()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("Matrix"))
+    if (!currentWindow() || !currentWindow()->inherits("Matrix"))
         return;
 
-    plotSpectrogram((Matrix *)d_workspace.activeSubWindow(), Graph::GrayMap);
+    plotSpectrogram((Matrix *)currentWindow(), Graph::GrayMap);
 }
 
 MultiLayer *ApplicationWindow::plotGrayScale(Matrix *m)
@@ -11404,10 +13763,10 @@ MultiLayer *ApplicationWindow::plotGrayScale(Matrix *m)
 
 void ApplicationWindow::plotContour()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("Matrix"))
+    if (!currentWindow() || !currentWindow()->inherits("Matrix"))
         return;
 
-    plotSpectrogram((Matrix *)d_workspace.activeSubWindow(), Graph::ContourMap);
+    plotSpectrogram((Matrix *)currentWindow(), Graph::ContourMap);
 }
 
 MultiLayer *ApplicationWindow::plotContour(Matrix *m)
@@ -11420,10 +13779,10 @@ MultiLayer *ApplicationWindow::plotContour(Matrix *m)
 
 void ApplicationWindow::plotColorMap()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("Matrix"))
+    if (!currentWindow() || !currentWindow()->inherits("Matrix"))
         return;
 
-    plotSpectrogram((Matrix *)d_workspace.activeSubWindow(), Graph::ColorMap);
+    plotSpectrogram((Matrix *)currentWindow(), Graph::ColorMap);
 }
 
 MultiLayer *ApplicationWindow::plotColorMap(Matrix *m)
@@ -11488,32 +13847,26 @@ ApplicationWindow *ApplicationWindow::importOPJ(const QString &filename [[maybe_
 
 void ApplicationWindow::deleteFitTables()
 {
-    QList<MyWidget *> *mLst = new QList<MyWidget *>();
-    QList<MyWidget *> windows = windowsList();
-    for (int i = 0; i < int(windows.count()); i++) {
-        if (windows.at(i)->inherits("MultiLayer"))
-            mLst->append(windows.at(i));
-    }
-
-    foreach (MyWidget *ml, *mLst) {
-        if (ml->inherits("MultiLayer")) {
-            QWidgetList lst = ((MultiLayer *)ml)->graphPtrs();
-            foreach (QWidget *widget, lst) {
-                QList<QwtPlotCurve *> curves = ((Graph *)widget)->fitCurvesList();
-                foreach (QwtPlotCurve *c, curves) {
-                    if (((PlotCurve *)c)->type() != Graph::Function) {
-                        Table *t = ((DataCurve *)c)->table();
-                        if (!t)
-                            continue;
-
-                        t->askOnCloseEvent(false);
-                        t->close();
-                    }
-                }
+    // first the list: closing a table deletes its curves, and the peaks of one fit share a table
+    QList<QPointer<Table>> tables;
+    foreach (MyWidget *w, windowsList()) {
+        auto *ml = qobject_cast<MultiLayer *>(w);
+        if (!ml)
+            continue;
+        foreach (QWidget *widget, ml->graphPtrs())
+            foreach (QwtPlotCurve *c, ((Graph *)widget)->fitCurvesList()) {
+                if (((PlotCurve *)c)->type() == Graph::Function)
+                    continue;
+                Table *t = ((DataCurve *)c)->table();
+                if (t && !tables.contains(t))
+                    tables << t;
             }
-        }
     }
-    delete mLst;
+    for (const QPointer<Table> &t : std::as_const(tables))
+        if (t) {
+            t->askOnCloseEvent(false);
+            t->close();
+        }
 }
 
 QList<MyWidget *> ApplicationWindow::windowsList()
@@ -11532,33 +13885,136 @@ QList<MyWidget *> ApplicationWindow::windowsList()
         item = (FolderListItem *)(*it);
     }
 
-    for (MyWidget *w : hiddenWindows)
-        lst.append(w);
-    for (MyWidget *w : outWindows)
-        lst.append(w);
+    // hidden windows usually stay in their folder: do not list them twice
+    QSet<MyWidget *> listed(lst.cbegin(), lst.cend());
+    for (const auto &more : { hiddenWindows, outWindows })
+        for (MyWidget *w : more)
+            if (!listed.contains(w)) {
+                listed.insert(w);
+                lst.append(w);
+            }
 
     return lst;
 }
 
+void ApplicationWindow::openLastProject()
+{
+    if (!reopenLastProject || recentProjects.isEmpty())
+        return;
+    const QString fn = recentProjects.first();
+    if (!QFile::exists(fn))
+        return;
+    if (!open(fn))
+        return; // it could not be read: this window stays
+    // a project file is opened in a new window and this (empty) one is closed
+    if (fn.endsWith(".sciprj", Qt::CaseInsensitive) || fn.endsWith(".sciprj.gz", Qt::CaseInsensitive)
+        || fn.endsWith(".qti", Qt::CaseInsensitive) || fn.endsWith(".qti.gz", Qt::CaseInsensitive)
+        || fn.endsWith(".opj", Qt::CaseInsensitive))
+        close();
+}
+
+void ApplicationWindow::clearRecentProjects()
+{
+    recentProjects.clear();
+    updateRecentProjectsList();
+}
+
+void ApplicationWindow::setReopenLastProject(bool on)
+{
+    reopenLastProject = on;
+}
+
+void ApplicationWindow::addRecentData(const QStringList &files)
+{
+    for (const QString &f : files) {
+        const QString p = QDir::toNativeSeparators(QFileInfo(f).absoluteFilePath());
+        recentDataFiles.removeAll(p);
+        recentDataFiles.push_front(p);
+    }
+    while (recentDataFiles.size() > 15)
+        recentDataFiles.removeLast();
+    updateRecentDataList();
+}
+
+void ApplicationWindow::updateRecentDataList()
+{
+    if (!recentData)
+        return;
+    for (QAction *a : recentData->actions())
+        a->deleteLater();
+    recentData->clear();
+    for (int i = 0; i < recentDataFiles.size(); i++) {
+        QAction *a = recentData->addAction("&" + QString::number(i + 1) + " "
+                                           + QFileInfo(recentDataFiles[i]).fileName().replace("&", "&&"));
+        a->setData(recentDataFiles[i]);
+        a->setToolTip(recentDataFiles[i]);
+        connect(a, SIGNAL(triggered()), this, SLOT(openRecentData()));
+    }
+    if (!recentDataFiles.isEmpty())
+        recentData->addSeparator();
+    QAction *clr = recentData->addAction(tr("&Clear list"));
+    clr->setEnabled(!recentDataFiles.isEmpty());
+    connect(clr, SIGNAL(triggered()), this, SLOT(clearRecentData()));
+}
+
+void ApplicationWindow::openRecentData()
+{
+    QAction *a = qobject_cast<QAction *>(sender());
+    if (!a)
+        return;
+    const QString f = a->data().toString();
+    if (!QFileInfo::exists(f)) {
+        QMessageBox::warning(this, tr("Recent data"), tr("File not found:") + "\n" + f);
+        recentDataFiles.removeAll(f);
+        updateRecentDataList();
+        return;
+    }
+    QLocale save_locale = QLocale();
+    QLocale::setDefault(d_ASCII_import_locale);
+    d_refused_numbers.clear();
+    importASCII(QStringList() << f, ImportASCIIDialog::NewTables, columnSeparator, ignoredLines,
+                renameColumns, strip_spaces, simplify_spaces, d_convert_to_numeric,
+                d_ASCII_import_locale);
+    QLocale::setDefault(save_locale);
+    showRefusedNumbers();
+}
+
+void ApplicationWindow::clearRecentData()
+{
+    recentDataFiles.clear();
+    updateRecentDataList();
+}
+
 void ApplicationWindow::updateRecentProjectsList()
 {
-    if (recentProjects.isEmpty())
-        return;
-
     while ((int)recentProjects.size() > MaxRecentProjects)
         recentProjects.pop_back();
 
     foreach (QAction *action, recent->actions())
         action->deleteLater();
 
-    for (int i = 0; i < (int)recentProjects.size(); i++)
-        connect(recent->addAction("&" + QString::number(i + 1) + " " + recentProjects[i]),
-                SIGNAL(triggered()), this, SLOT(openRecentProject()));
+    for (int i = 0; i < (int)recentProjects.size(); i++) {
+        QString shown = recentProjects[i];
+        QAction *a = recent->addAction("&" + QString::number(i + 1) + " "
+                                       + shown.replace("&", "&&")); // else "a&b" is shown as "ab"
+        a->setData(recentProjects[i]);
+        connect(a, SIGNAL(triggered()), this, SLOT(openRecentProject()));
+    }
+
+    if (!recentProjects.isEmpty())
+        recent->addSeparator();
+    QAction *reopen = recent->addAction(tr("Reopen last project at &startup"));
+    reopen->setCheckable(true);
+    reopen->setChecked(reopenLastProject);
+    connect(reopen, SIGNAL(toggled(bool)), this, SLOT(setReopenLastProject(bool)));
+    QAction *clr = recent->addAction(tr("&Clear list"));
+    clr->setEnabled(!recentProjects.isEmpty());
+    connect(clr, SIGNAL(triggered()), this, SLOT(clearRecentProjects()));
 }
 
 void ApplicationWindow::translateCurveHor()
 {
-    QWidget *w = d_workspace.activeSubWindow();
+    QWidget *w = currentWindow();
     if (!w || !w->inherits("MultiLayer"))
         return;
 
@@ -11590,7 +14046,7 @@ void ApplicationWindow::translateCurveHor()
 
 void ApplicationWindow::translateCurveVert()
 {
-    QWidget *w = d_workspace.activeSubWindow();
+    QWidget *w = currentWindow();
     if (!w || !w->inherits("MultiLayer"))
         return;
 
@@ -11632,7 +14088,7 @@ void ApplicationWindow::fitMultiPeakLorentz()
 
 void ApplicationWindow::fitMultiPeak(int profile)
 {
-    QWidget *w = d_workspace.activeSubWindow();
+    QWidget *w = currentWindow();
     if (!w || !w->inherits("MultiLayer"))
         return;
 
@@ -11707,7 +14163,7 @@ void ApplicationWindow::parseCommandLineArguments(const QStringList &args)
         } else if (str == "-v" || str == "--version") {
             QString s = SciDAVis::versionString() + SciDAVis::extraVersion() + "\n";
             s += QObject::tr("Released") + ": " + SciDAVis::releaseDateString() + "\n";
-            s += SciDAVis::copyrightString() + "\n";
+            // (the long credits text is English only and too tall for a message box: see Help > About)
 
 #ifdef Q_OS_WIN
             hide();
@@ -11786,14 +14242,14 @@ void ApplicationWindow::parseCommandLineArguments(const QStringList &args)
                     this, tr("File opening error"),
                     tr("<b>%1</b> is a directory, please specify a file name!").arg(file_name));
             return;
+        } else if (!fi.exists()) { // before isReadable(): that is false for it, too
+            QMessageBox::critical(this, tr("File opening error"),
+                                  tr("The file: <b>%1</b> doesn't exist!").arg(file_name));
+            return;
         } else if (!fi.isReadable()) {
             QMessageBox::critical(this, tr("File opening error"),
                                   tr("You don't have the permission to open this file: <b>%1</b>")
                                           .arg(file_name));
-            return;
-        } else if (!fi.exists()) {
-            QMessageBox::critical(this, tr("File opening error"),
-                                  tr("The file: <b>%1</b> doesn't exist!").arg(file_name));
             return;
         }
 
@@ -11864,13 +14320,23 @@ void ApplicationWindow::createLanguagesList()
                     if (!appTranslator->load("scidavis_" + lng))
                         if (!appTranslator->load("scidavis_" + slng, qmPath))
                             appTranslator->load("scidavis_" + slng);
-        if (!qtTranslator->load("qt_" + appLanguage, qmPath + "/qt"))
-            if (!qtTranslator->load("qt_" + appLanguage))
-                if (!qtTranslator->load("qt_" + lng, qmPath + "/qt"))
-                    if (!qtTranslator->load("qt_" + lng))
-                        if (!qtTranslator->load("qt_" + slng, qmPath + "/qt"))
-                            qtTranslator->load("qt_" + slng);
+        loadQtTranslation(appLanguage);
     }
+}
+
+void ApplicationWindow::loadQtTranslation(const QString &language)
+{
+    // Qt's own strings (file dialog, OK / Cancel): qtbase_uk.qm, qtbase_pt_BR.qm ...; our names are "pt-br"
+    QString lang = language.section('-', 0, 0);
+    const QString region = language.section('-', 1).toUpper();
+    if (!region.isEmpty())
+        lang += "_" + region; // an unknown region ("cs-alt") falls back to the language in load()
+    for (const QString &dir : { qmPath + "/qt", QLibraryInfo::path(QLibraryInfo::TranslationsPath) })
+        for (const QString &prefix : { QString("qtbase_"), QString("qt_") })
+            if (qtTranslator->load(prefix + lang, dir))
+                return;
+    // nothing for this language: no strings of the language used before
+    static_cast<void>(qtTranslator->load(QString()));
 }
 
 void ApplicationWindow::switchToLanguage(int param)
@@ -11885,6 +14351,7 @@ void ApplicationWindow::switchToLanguage(const QString &locale)
         return;
 
     appLanguage = locale;
+    qApp->setProperty("scidavisLanguage", appLanguage); // for the Python parts: the ini is written later
     if (locale == "en") {
         qApp->removeTranslator(appTranslator);
         qApp->removeTranslator(qtTranslator);
@@ -11897,8 +14364,7 @@ void ApplicationWindow::switchToLanguage(const QString &locale)
     } else {
         if (!appTranslator->load("scidavis_" + appLanguage, qmPath))
             appTranslator->load("scidavis_" + appLanguage);
-        if (!qtTranslator->load("qt_" + appLanguage, qmPath + "/qt"))
-            qtTranslator->load("qt_" + appLanguage);
+        loadQtTranslation(appLanguage);
     }
     insertTranslatedStrings();
 }
@@ -11982,14 +14448,16 @@ void ApplicationWindow::appendProject(const QString &fn)
     if (fn.isEmpty())
         return;
 
-    QFile *file;
+    unique_ptr<QFile> file;
 
     QFileInfo fi(fn);
     workingDir = fi.absolutePath();
 
-    if (fn.contains(".sciprj") || fn.contains(".qti") || fn.contains(".opj", Qt::CaseInsensitive)
-        || fn.contains(".ogm", Qt::CaseInsensitive) || fn.contains(".ogw", Qt::CaseInsensitive)
-        || fn.contains(".ogg", Qt::CaseInsensitive) || fn.contains(".org", Qt::CaseInsensitive)) {
+    // by the end of the name: a folder can be called "data.org"
+    static const QRegularExpression ownFile("\\.(sciprj|qti)(\\.gz)?~?$", QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression originFile("\\.(opj|ogm|ogw|ogg|org)$", QRegularExpression::CaseInsensitiveOption);
+    const bool origin = originFile.match(fn).hasMatch();
+    if (origin || ownFile.match(fn).hasMatch()) {
         QFileInfo f(fn);
         if (!f.exists()) {
             QMessageBox::critical(this, tr("File opening error"),
@@ -12004,12 +14472,35 @@ void ApplicationWindow::appendProject(const QString &fn)
     }
 
     if (fn.endsWith(".gz", Qt::CaseInsensitive) || fn.endsWith(".gz~", Qt::CaseInsensitive)) {
-        file = openCompressedFile(fn);
+        file.reset(openCompressedFile(fn));
         if (!file)
             return;
     } else {
-        file = new QFile(fn);
-        file->open(QIODevice::ReadOnly);
+        file.reset(new QFile(fn));
+        if (!file->open(QIODevice::ReadOnly)) {
+            QMessageBox::critical(this, tr("File opening error"), file->errorString());
+            return;
+        }
+    }
+    bool damaged = false;
+    if (!origin) { // before anything is changed
+        const QList<QByteArray> head = file->readLine().simplified().split(' ');
+        if (head.size() < 2 || (head[0] != "SciDAVis" && head[0] != "QtiPlot")) {
+            QMessageBox::critical(this, tr("File opening error"),
+                                  tr("The file <b>%1</b> is not a valid project file.").arg(fn));
+            return;
+        }
+        static const QRegularExpression qtiFile("\\.qti(\\.gz)?~?$", QRegularExpression::CaseInsensitiveOption);
+        const QList<QByteArray> v = head[1].split('.');
+        if (qtiFile.match(fn).hasMatch() && 100 * v[0].toInt() + 10 * v.value(1).toInt() + v.value(2).toInt() > 90) {
+            QMessageBox::critical(this, tr("File opening error"),
+                                  tr("SciDAVis does not support QtiPlot project files from "
+                                     "versions later than 0.9.0."));
+            return;
+        }
+        file->seek(0);
+        damaged = dropUnfinished(file);
+        ignoreCarriageReturns(*file);
     }
 
     recentProjects.removeAll(fn);
@@ -12035,10 +14526,9 @@ void ApplicationWindow::appendProject(const QString &fn)
     current_folder = &current_folder->addChild<Folder>(baseName);
     FolderListItem *fli = new FolderListItem(item, current_folder);
     current_folder->setFolderListItem(fli);
+    Folder *const appended = current_folder;
 
-    if (fn.contains(".opj", Qt::CaseInsensitive) || fn.contains(".ogm", Qt::CaseInsensitive)
-        || fn.contains(".ogw", Qt::CaseInsensitive) || fn.contains(".ogg", Qt::CaseInsensitive)
-        || fn.contains(".org", Qt::CaseInsensitive))
+    if (origin)
 #ifdef ORIGIN_IMPORT
     {
         auto codec = getSettings().value("/General/Dialogs/LastUsedOriginLocale", "").toString();
@@ -12055,20 +14545,17 @@ void ApplicationWindow::appendProject(const QString &fn)
     }
 #endif
     else {
-        QTextStream t(file);
-        t.setCodec(QTextCodec::codecForName("UTF-8"));
+        QTextStream t(file.get());
+        t.setEncoding(QStringConverter::Utf8);
 
         QString s = t.readLine();
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
-        lst = s.split(QRegExp("\\s"), Qt::SkipEmptyParts);
+        lst = s.split(QRegularExpression("\\s"), Qt::SkipEmptyParts);
         QString version = lst[1];
         lst = version.split(".", Qt::SkipEmptyParts);
-#else
-        lst = s.split(QRegExp("\\s"), QString::SkipEmptyParts);
-        QString version = lst[1];
-        lst = version.split(".", QString::SkipEmptyParts);
-#endif
-        if (fn.endsWith(".qti", Qt::CaseInsensitive) || fn.endsWith(".qti.gz", Qt::CaseInsensitive))
+        while (lst.size() < 3)
+            lst << "0";
+        static const QRegularExpression qtiFile("\\.qti(\\.gz)?~?$", QRegularExpression::CaseInsensitiveOption);
+        if (qtiFile.match(fn).hasMatch())
             d_file_version = 100 * (lst[0]).toInt() + 10 * (lst[1]).toInt() + (lst[2]).toInt();
         else
             d_file_version = ((lst[0]).toInt() << 16) + ((lst[1]).toInt() << 8) + (lst[2]).toInt();
@@ -12078,6 +14565,7 @@ void ApplicationWindow::appendProject(const QString &fn)
             t.readLine();
 
         // process tables and matrix information
+        QString statistics;
         while (!t.atEnd()) {
             s = t.readLine(4096); // workaround for safely reading very big lines
             lst.clear();
@@ -12096,13 +14584,26 @@ void ApplicationWindow::appendProject(const QString &fn)
 
                 current_folder = &f;
             } else if (s == "<table>") {
-                openTable(this, t);
-            } else if (s == "<matrix>") {
-                while (s != "</matrix>") {
+                openTable(this, t, statistics);
+                statistics.clear();
+            } else if (s.startsWith("<StatisticsOf>")) {
+                statistics = s;
+                if (s.size() == 4096) // the rest of a long line
+                    statistics += t.readLine();
+            } else if (s.startsWith("<TableStatistics>")) {
+                while (s != "</TableStatistics>" && !t.atEnd()) {
                     s = t.readLine();
                     lst << s;
                 }
                 lst.pop_back();
+                d_oldStatistics.append({ current_folder, lst });
+            } else if (s == "<matrix>") {
+                while (s != "</matrix>" && !t.atEnd()) {
+                    s = t.readLine();
+                    lst << s;
+                }
+                if (!lst.isEmpty() && lst.last() == "</matrix>")
+                    lst.pop_back();
                 openMatrix(this, lst);
             } else if (s == "<note>") {
                 for (int i = 0; i < 3; i++) {
@@ -12111,11 +14612,12 @@ void ApplicationWindow::appendProject(const QString &fn)
                 }
                 Note *m = openNote(this, lst);
                 QStringList cont;
-                while (s != "</note>") {
+                while (s != "</note>" && !t.atEnd()) {
                     s = t.readLine();
                     cont << s;
                 }
-                cont.pop_back();
+                if (!cont.isEmpty() && cont.last() == "</note>")
+                    cont.pop_back();
                 m->restore(cont);
             } else if (s == "</folder>") {
                 Folder *parent = (Folder *)current_folder->parent();
@@ -12126,8 +14628,11 @@ void ApplicationWindow::appendProject(const QString &fn)
             }
         }
 
+        attachStatistics();
+
         // process the rest
         t.seek(0);
+        current_folder = appended;
 
         MultiLayer *plot = 0;
         while (!t.atEnd()) {
@@ -12156,7 +14661,6 @@ void ApplicationWindow::appendProject(const QString &fn)
                 }
 
                 if (d_file_version > 83) {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
                     QStringList lst = t.readLine().split("\t", Qt::SkipEmptyParts);
                     plot->setMargins(lst[1].toInt(), lst[2].toInt(), lst[3].toInt(),
                                      lst[4].toInt());
@@ -12166,17 +14670,6 @@ void ApplicationWindow::appendProject(const QString &fn)
                     plot->setLayerCanvasSize(lst[1].toInt(), lst[2].toInt());
                     lst = t.readLine().split("\t", Qt::SkipEmptyParts);
                     plot->setAlignement(lst[1].toInt(), lst[2].toInt());
-#else
-                    QStringList lst = t.readLine().split("\t", QString::SkipEmptyParts);
-                    plot->setMargins(lst[1].toInt(), lst[2].toInt(), lst[3].toInt(),
-                                     lst[4].toInt());
-                    lst = t.readLine().split("\t", QString::SkipEmptyParts);
-                    plot->setSpacing(lst[1].toInt(), lst[2].toInt());
-                    lst = t.readLine().split("\t", QString::SkipEmptyParts);
-                    plot->setLayerCanvasSize(lst[1].toInt(), lst[2].toInt());
-                    lst = t.readLine().split("\t", QString::SkipEmptyParts);
-                    plot->setAlignement(lst[1].toInt(), lst[2].toInt());
-#endif
                 }
 
                 while (s != "</multiLayer>") { // open layers
@@ -12206,8 +14699,6 @@ void ApplicationWindow::appendProject(const QString &fn)
                     current_folder = parent;
             }
         }
-        file->close();
-        delete file;
     }
 
     folders.blockSignals(false);
@@ -12216,18 +14707,24 @@ void ApplicationWindow::appendProject(const QString &fn)
     blockSignals(false);
     renamedTables = QStringList();
     QApplication::restoreOverrideCursor();
+    if (damaged)
+        warnDamaged(this, fn);
 }
 
 void ApplicationWindow::rawSaveFolder(Folder *folder, QIODevice *device)
 {
     QTextStream stream(device);
-    stream.setCodec(QTextCodec::codecForName("UTF-8"));
+    stream.setEncoding(QStringConverter::Utf8);
     foreach (MyWidget *w, folder->windowsList()) {
         Table *t = qobject_cast<Table *>(w);
-        if (t)
+        if (t) {
+            if (auto *st = qobject_cast<TableStatistics *>(w))
+                stream << st->sourceLine();
+            stream.flush();
             t->saveToDevice(device, windowGeometryInfo(w));
-        else
+        } else {
             stream << w->saveToString(windowGeometryInfo(w));
+        }
     }
     foreach (Folder *subfolder, folder->folders()) {
         stream << "<folder>\t" + QString(subfolder->name()) + "\t" + subfolder->birthDate() + "\t"
@@ -12240,10 +14737,24 @@ void ApplicationWindow::rawSaveFolder(Folder *folder, QIODevice *device)
         rawSaveFolder(subfolder, device);
         stream << "</folder>\n";
     }
+    stream.flush();
 }
 
-void ApplicationWindow::saveFolder(Folder *folder, const QString &fn)
+//! Writes the folder as a project; false if it was not saved (the user has seen why).
+bool ApplicationWindow::saveFolder(Folder *folder, const QString &fn)
 {
+    if (fn.endsWith(".gz")) {
+        const QString plain = fn + ".tmp";
+        if (!saveFolder(folder, plain))
+            return false;
+        const bool ok = compressFile(plain, fn);
+        QFile::remove(plain);
+        if (!ok)
+            QMessageBox::critical(this, tr("File save error"),
+                                  tr("The project was not saved: the file <b>%1</b> cannot be written.").arg(fn));
+        return ok;
+    }
+
     // file saving procedure follows
     // https://bugs.launchpad.net/ubuntu/+source/linux/+bug/317781/comments/54
     QFile f(fn + ".new");
@@ -12259,29 +14770,30 @@ void ApplicationWindow::saveFolder(Folder *folder, const QString &fn)
                 QMessageBox::Retry | QMessageBox::Default,
                 QMessageBox::Abort | QMessageBox::Escape)) {
         case QMessageBox::Abort:
-            return;
+            return false;
         }
     }
 
     QApplication::setOverrideCursor(QCursor(Qt::WaitCursor));
 
     QTextStream t(&f);
-    t.setCodec(QTextCodec::codecForName("UTF-8"));
+    t.setEncoding(QStringConverter::Utf8);
     t << SciDAVis::schemaVersion() + " project file\n";
     t << "<scripting-lang>\t" + QString(scriptEnv->objectName()) + "\n";
     t << "<windows>\t" + QString::number(folder->windowCount(true)) + "\n";
     t.flush();
     rawSaveFolder(folder, &f);
     t << "<log>\n" + logInfo + "</log>";
+    t.flush();
 
     // second part of secure file saving (see comment at the start of this method)
 #ifdef Q_OS_WIN
     // this one was taken from
     // http://support.microsoft.com/kb/148505/en-us
     // http://msdn.microsoft.com/en-us/library/17618685(VS.80).aspx
-    if (!f.flush() || _commit(f.handle()) != 0) {
+    if (t.status() != QTextStream::Ok || f.error() != QFileDevice::NoError || !f.flush() || _commit(f.handle()) != 0) {
 #else
-    if (!f.flush() || fsync(f.handle()) != 0) {
+    if (t.status() != QTextStream::Ok || f.error() != QFileDevice::NoError || !f.flush() || fsync(f.handle()) != 0) {
 #endif
         QApplication::restoreOverrideCursor();
         QMessageBox::critical(
@@ -12292,20 +14804,10 @@ void ApplicationWindow::saveFolder(Folder *folder, const QString &fn)
                         .arg(fn + ".new")
                         .arg(f.handle()));
         f.close();
-        return;
+        return false;
     }
     f.close();
-#ifdef Q_OS_WIN
-    // unfortunately, Windows doesn't support atomic renames; so Windows users will have to live
-    // with the risk of losing the file in case of a crash between remove and rename
-    if ((QFile::exists(fn)
-         && ((QFile::exists(fn + "~") && !QFile::remove(fn + "~")) || !QFile::rename(fn, fn + "~")))
-        || !QFile::rename(fn + ".new", fn)) {
-#else
-    // we want to atomically replace existing files, so we can't use QFile::rename()
-    if ((QFile::exists(fn) && rename(QFile::encodeName(fn), QFile::encodeName(fn + "~")) != 0)
-        || rename(QFile::encodeName(fn + ".new"), QFile::encodeName(fn)) != 0) {
-#endif
+    if (!replaceWithNew(fn)) {
         QApplication::restoreOverrideCursor();
         QMessageBox::critical(
                 this, tr("Error renaming backup files"),
@@ -12318,10 +14820,11 @@ void ApplicationWindow::saveFolder(Folder *folder, const QString &fn)
                         .arg(fn + ".new")
                         .arg(fn + "~")
                         .arg(fn));
-        return;
+        return false;
     }
 
     QApplication::restoreOverrideCursor();
+    return true;
 }
 
 void ApplicationWindow::saveAsProject()
@@ -12344,15 +14847,9 @@ void ApplicationWindow::saveFolderAsProject(Folder *f)
         if (!baseName.endsWith(".sciprj") && !baseName.endsWith(".sciprj.gz")) {
             fn.append(".sciprj");
         }
-        bool compress = false;
-        if (fn.endsWith(".gz")) {
-            fn = fn.left(fn.length() - 3);
-            compress = true;
-        }
-
+        if (selectedFilter.contains(".gz") && !fn.endsWith(".gz"))
+            fn.append(".gz");
         saveFolder(f, fn);
-        if (selectedFilter.contains(".gz") || compress)
-            file_compress(QFile::encodeName(fn).constData(), "wb9");
     }
 }
 
@@ -12375,12 +14872,19 @@ QMenu *ApplicationWindow::showFolderPopupMenuImpl(QTreeWidgetItem *it, bool from
     if (!it || folders.isRenaming())
         return nullptr;
 
+    Folder *f = ((FolderListItem *)it)->folder();
+    // new things go into the folder of the menu: it is opened first
+    auto openFirst = [this, f]() { folders.setCurrentItem(f->folderListItem()); };
+
     QMenu *cm = new QMenu(this);
     cm->addAction(tr("&Find..."), this, SLOT(showFindDialogue()));
     cm->addSeparator();
-    cm->addAction(tr("App&end Project..."), this, SLOT(appendProject()));
-    if (((FolderListItem *)it)->folder()->parent())
-        cm->addAction(tr("Save &As Project..."), this, SLOT(saveAsProject()));
+    cm->addAction(tr("App&end Project..."), this, [this, openFirst]() {
+        openFirst();
+        appendProject();
+    });
+    if (f->parent())
+        cm->addAction(tr("Save &As Project..."), this, [this, f]() { saveFolderAsProject(f); });
     else
         cm->addAction(tr("Save Project &As..."), this, SLOT(saveProjectAs()));
     cm->addSeparator();
@@ -12391,10 +14895,13 @@ QMenu *ApplicationWindow::showFolderPopupMenuImpl(QTreeWidgetItem *it, bool from
         cm->addSeparator();
     }
 
-    if (((FolderListItem *)it)->folder()->parent()) {
-        cm->addAction(QPixmap(":/close.xpm"), tr("&Delete Folder"), this, SLOT(deleteFolder()),
-                      Qt::Key_F8);
-        cm->addAction(tr("&Rename"), this, SLOT(startRenameFolder()), Qt::Key_F2);
+    if (f->parent()) {
+        cm->addAction(themeIcon("close", ":/close.xpm"), tr("&Delete Folder"), Qt::Key_F8, this,
+                      [this, f]() { deleteFolderOfMenu(f); });
+        cm->addAction(tr("&Rename"), Qt::Key_F2, this, [this, f]() { startRenameFolder(f); });
+        cm->addSeparator();
+    } else {
+        cm->addAction(tr("&Rename Project..."), this, SLOT(saveProjectAs()), Qt::Key_F2);
         cm->addSeparator();
     }
 
@@ -12408,8 +14915,11 @@ QMenu *ApplicationWindow::showFolderPopupMenuImpl(QTreeWidgetItem *it, bool from
         window->addAction(actionNewSurfacePlot);
     }
 
-    cm->addAction(QPixmap(":/newfolder.xpm"), tr("New F&older"), this, SLOT(addFolder()),
-                  Qt::Key_F7);
+    cm->addAction(themeIcon("newfolder", ":/newfolder.xpm"), tr("New F&older"), Qt::Key_F7, this,
+                  [this, openFirst]() {
+                      openFirst();
+                      addFolder();
+                  });
     cm->addSeparator();
 
     QMenu *viewWindowsMenu = cm->addMenu(tr("&View Windows"));
@@ -12423,7 +14933,7 @@ QMenu *ApplicationWindow::showFolderPopupMenuImpl(QTreeWidgetItem *it, bool from
         actId->setChecked(show_windows_policy == i);
     }
     cm->addSeparator();
-    cm->addAction(tr("&Properties..."), this, SLOT(folderProperties()));
+    cm->addAction(tr("&Properties..."), this, [this, f]() { folderProperties(f); });
     return cm;
 }
 
@@ -12445,8 +14955,9 @@ void ApplicationWindow::setShowWindowsPolicy(bool checked)
         foreach (MyWidget *widget, lst) {
             if (!widget)
                 continue;
-            hiddenWindows.append(widget);
-            widget->hide();
+            if (!hiddenWindows.contains(widget))
+                hiddenWindows.append(widget);
+            widget->hideInTabs();
             setListView(widget->name(), tr("Hidden"));
         }
     } else
@@ -12460,33 +14971,33 @@ void ApplicationWindow::showFindDialogue()
     fd->exec();
 }
 
-void ApplicationWindow::startRenameFolder()
+void ApplicationWindow::startRenameFolder(Folder *f)
 {
-    FolderListItem *fi = current_folder->folderListItem();
+    if (f == projectFolder()) { // the project is named by its file: rename = save under a new name
+        saveProjectAs();
+        return;
+    }
+    FolderListItem *fi = f->folderListItem();
     if (!fi)
         return;
-
-    disconnect(&folders, SIGNAL(currentItemChanged(QTreeWidgetItem *, QTreeWidgetItem *)), this,
-               SLOT(folderItemChanged(QTreeWidgetItem *, QTreeWidgetItem *)));
     fi->setFlags(fi->flags() | Qt::ItemIsEditable);
-    fi->treeWidget()->editItem(fi, 0);
+    folders.scrollToItem(fi);
+    folders.editItem(fi, 0);
+    fi->setFlags(fi->flags() & ~Qt::ItemIsEditable); // also when the editor is left with Esc
 }
 
 void ApplicationWindow::startRenameFolder(QTreeWidgetItem *item, int column)
 {
-    if (!item || item == folders.topLevelItem(0))
+    Q_UNUSED(column)
+    if (!item || d_pluginItems.contains(item))
         return;
+    if (item == folders.topLevelItem(0)) { // the project root
+        saveProjectAs();
+        return;
+    }
 
     if (item->treeWidget() == &lv && item->type() == FolderListItem::FolderType) {
-        disconnect(
-                &folders,
-                SIGNAL(currentItemChanged(QTreeWidgetItem *, QTreeWidgetItem *, QTreeWidgetItem *)),
-                this, SLOT(folderItemChanged(QTreeWidgetItem *, QTreeWidgetItem *)));
-        current_folder = ((FolderListItem *)item)->folder();
-        FolderListItem *it = current_folder->folderListItem();
-        it->treeWidget()->setCurrentItem(it, 0);
-        it->setFlags(it->flags() | Qt::ItemIsEditable);
-        it->treeWidget()->editItem(it, column);
+        startRenameFolder(((FolderListItem *)item)->folder());
     } else {
         item->setFlags(item->flags() | Qt::ItemIsEditable);
         item->treeWidget()->editItem(item, 0);
@@ -12501,39 +15012,45 @@ void ApplicationWindow::renameFolder(QTreeWidgetItem *it, int col, const QString
     if (!it)
         return;
 
-    if (it->text(0) == text)
+    Folder *f = ((FolderListItem *)it)->folder(); // not always the folder on the screen
+    if (it->text(0) == text) {
+        it->setFlags(it->flags() & ~Qt::ItemIsEditable);
         return;
+    }
 
-    Folder *parent = (Folder *)current_folder->parent();
+    Folder *parent = (Folder *)f->parent();
     if (!parent) // the parent folder is the project folder (it always exists)
         parent = projectFolder();
 
     if (text.isEmpty()) {
         QMessageBox::critical(this, tr("Error"), tr("Please enter a valid name!"));
-        it->setFlags(it->flags() | Qt::ItemIsEditable);
+        it->setFlags(it->flags() & ~Qt::ItemIsEditable);
+        it->setText(0, f->name());
         return;
     }
 
     QStringList lst = parent->subfolders();
-    lst.removeAll(current_folder->name());
-    while (lst.contains(text)) {
+    lst.removeAll(f->name());
+    if (lst.contains(text)) {
         QMessageBox::critical(this, tr("Error"),
                               tr("Name already exists!") + "\n"
                                       + tr("Please choose another name!"));
 
         it->setFlags(it->flags() | Qt::ItemIsEditable);
-        it->setText(0, current_folder->name());
+        it->setText(0, f->name());
         it->treeWidget()->editItem(it, 0);
         return;
     }
 
-    current_folder->setName(text);
+    f->setName(text);
     it->setText(0, text);
     it->setFlags(it->flags() & ~Qt::ItemIsEditable);
-    connect(&folders, SIGNAL(currentItemChanged(QTreeWidgetItem *, QTreeWidgetItem *)), this,
-            SLOT(folderItemChanged(QTreeWidgetItem *, QTreeWidgetItem *)));
-    folders.scrollToItem(parent->folderListItem(), QAbstractItemView::EnsureVisible);
-    folders.setCurrentItem(parent->folderListItem()); // update the list views
+    for (int i = 0; i < lv.topLevelItemCount(); ++i) { // the same folder in the list
+        auto *item = dynamic_cast<FolderListItem *>(lv.topLevelItem(i));
+        if (item && item->folder() == f)
+            item->setText(0, text);
+    }
+    emit modified();
 }
 
 void ApplicationWindow::showAllFolderWindows()
@@ -12592,7 +15109,7 @@ void ApplicationWindow::showAllFolderWindows()
                     break;
                 }
             } else
-                w->hide();
+                w->hideInTabs();
         }
 
         it++;
@@ -12627,7 +15144,7 @@ void ApplicationWindow::hideAllFolderWindows()
 
 void ApplicationWindow::projectProperties()
 {
-    QString s = QString(current_folder->name()) + "\n\n";
+    QString s = QString(projectFolder()->name()) + "\n\n";
     s += "\n\n\n";
     s += tr("Type") + ": " + tr("Project") + "\n\n";
     if (projectname != "untitled") {
@@ -12639,61 +15156,66 @@ void ApplicationWindow::projectProperties()
 
     s += tr("Contents") + ": " + QString::number(windowsList().count()) + " " + tr("windows");
 
-    s += ", " + QString::number(current_folder->subfolders().count()) + " " + tr("folders")
+    // all of them, as the windows
+    std::function<int(Folder *)> below = [&below](Folder *f) {
+        int n = 0;
+        for (QObject *child : f->children())
+            if (auto *sub = qobject_cast<Folder *>(child))
+                n += 1 + below(sub);
+        return n;
+    };
+    s += ", " + QString::number(below(projectFolder())) + " " + tr("folders")
             + "\n\n";
     s += "\n\n\n";
 
     if (projectname != "untitled") {
         QFileInfo fi(projectname);
-#if QT_VERSION < QT_VERSION_CHECK(5, 10, 0)
-        s += tr("Created") + ": " + QLocale().toString(fi.created()) + "\n\n";
-#else
-        s += tr("Created") + ": " + QLocale().toString(fi.birthTime()) + "\n\n";
-#endif
-        s += tr("Modified") + ": " + QLocale().toString(fi.lastModified()) + "\n\n";
+        s += tr("Created") + ": " + QLocale(appLanguage).toString(fi.birthTime()) + "\n\n";
+        s += tr("Modified") + ": " + QLocale(appLanguage).toString(fi.lastModified()) + "\n\n";
     } else
-        s += tr("Created") + ": " + current_folder->birthDate() + "\n\n";
+        s += tr("Created") + ": " + projectFolder()->birthDate() + "\n\n";
 
     QMessageBox *mbox = new QMessageBox(tr("Properties"), s, QMessageBox::NoIcon, QMessageBox::Ok,
                                         QMessageBox::NoButton, QMessageBox::NoButton, this);
 
+    mbox->setAttribute(Qt::WA_DeleteOnClose);
     mbox->setIconPixmap(QPixmap(":/appicon"));
     mbox->show();
 }
 
-void ApplicationWindow::folderProperties()
+void ApplicationWindow::folderProperties(Folder *f)
 {
-    if (!current_folder->parent()) {
+    if (!f->parent()) {
         projectProperties();
         return;
     }
 
-    QString s = current_folder->name() + "\n\n";
+    QString s = f->name() + "\n\n";
     s += "\n\n\n";
     s += tr("Type") + ": " + tr("Folder") + "\n\n";
-    s += tr("Path") + ": " + current_folder->path() + "\n\n";
-    s += tr("Contents") + ": " + QString::number(current_folder->windowsList().count()) + " "
+    s += tr("Path") + ": " + f->path() + "\n\n";
+    s += tr("Contents") + ": " + QString::number(f->windowsList().count()) + " "
             + tr("windows");
-    s += ", " + QString::number(current_folder->subfolders().count()) + " " + tr("folders")
+    s += ", " + QString::number(f->subfolders().count()) + " " + tr("folders")
             + "\n\n";
     // s += "\n\n\n";
-    s += tr("Created") + ": " + current_folder->birthDate() + "\n\n";
-    // s += tr("Modified") + ": " + current_folder->modificationDate() + "\n\n";
+    s += tr("Created") + ": " + f->birthDate() + "\n\n";
+    // s += tr("Modified") + ": " + f->modificationDate() + "\n\n";
 
     QMessageBox *mbox = new QMessageBox(tr("Properties"), s, QMessageBox::NoIcon, QMessageBox::Ok,
                                         QMessageBox::NoButton, QMessageBox::NoButton, this);
 
+    mbox->setAttribute(Qt::WA_DeleteOnClose);
     mbox->setIconPixmap(QPixmap(":/folder_open.xpm"));
     mbox->show();
 }
 
 void ApplicationWindow::addFolder()
 {
-    QStringList lst = current_folder->subfolders();
+    const QStringList lst = current_folder->subfolders();
     QString name = tr("New Folder");
-    lst = lst.filter(name);
-    if (!lst.isEmpty())
-        name += " (" + QString::number(lst.size() + 1) + ")";
+    for (int i = 2; lst.contains(name); ++i)
+        name = tr("New Folder") + " (" + QString::number(i) + ")";
 
     Folder &f = current_folder->addChild<Folder>(name);
     addFolderListViewItem(&f);
@@ -12703,6 +15225,7 @@ void ApplicationWindow::addFolder()
     fi->setFlags(fi->flags() | Qt::ItemIsEditable);
     fi->treeWidget()->setCurrentItem(fi, 0);
     fi->treeWidget()->editItem(fi, 0);
+    fi->setFlags(fi->flags() & ~Qt::ItemIsEditable);
     fi->treeWidget()->resizeColumnToContents(0);
 }
 
@@ -12716,31 +15239,27 @@ bool ApplicationWindow::deleteFolder(Folder *f)
         return false;
     } else {
         FolderListItem *fi = f->folderListItem();
-        foreach (MyWidget *w, f->windowsList())
-            closeWindow(w);
-
-        if (!(f->children()).isEmpty()) {
-            FolderListItem *item = (FolderListItem *)fi->child(0);
-            int initial_depth = item->depth();
-            QTreeWidgetItemIterator it(item);
-            while (item && item->depth() >= initial_depth) {
-                Folder *subFolder = (Folder *)item->folder();
-                if (subFolder) {
-                    foreach (MyWidget *w, subFolder->windowsList()) {
-                        removeWindowFromLists(w);
-                        subFolder->removeWindow(w);
-                        delete w;
-                    }
-
-                    FolderListItem *old_item = item;
-                    it++;
-                    item = (FolderListItem *)(*it);
-                    delete subFolder;
-                    delete old_item;
-                }
+        std::function<void(Folder *)> closeAll = [&](Folder *folder) {
+            for (MyWidget *w : folder->windowsList()) {
+                // tables and matrices leave the project too (closeWindow() is called on the way), or they
+                // would keep their names, and Undo would change what nobody sees
+                auto *t = qobject_cast<Table *>(w);
+                auto *m = qobject_cast<Matrix *>(w);
+                if (t && t->d_future_table)
+                    t->d_future_table->remove();
+                else if (m && m->d_future_matrix)
+                    m->d_future_matrix->remove();
+                else
+                    closeWindow(w);
             }
-        }
+            for (Folder *sub : folder->folders())
+                closeAll(sub);
+        };
+        d_project->beginMacro(f->name()); // one Undo gives all its tables back
+        closeAll(f);
+        d_project->endMacro();
 
+        // the subfolders and their lines are the children of these two
         delete f;
         delete fi;
         return true;
@@ -12749,16 +15268,22 @@ bool ApplicationWindow::deleteFolder(Folder *f)
 
 void ApplicationWindow::deleteFolder()
 {
-    Folder *parent = (Folder *)current_folder->parent();
+    deleteFolderOfMenu(current_folder);
+}
+
+void ApplicationWindow::deleteFolderOfMenu(Folder *f)
+{
+    Folder *parent = (Folder *)f->parent();
     if (!parent)
         parent = projectFolder();
 
     folders.blockSignals(true);
 
-    if (deleteFolder(current_folder)) {
+    if (deleteFolder(f)) {
         current_folder = parent;
         folders.setCurrentItem(parent->folderListItem());
         changeFolder(parent, true);
+        emit modified();
     }
 
     folders.blockSignals(false);
@@ -12771,21 +15296,33 @@ void ApplicationWindow::folderItemDoubleClicked(QTreeWidgetItem *it, int column)
     if (!it)
         return;
 
+    if (d_pluginItems.contains(it)) {
+        if (d_pluginItems.value(it))
+            makeActive(d_pluginItems.value(it));
+        return;
+    }
     if (it->type() == FolderListItem::FolderType) {
+        const bool inList = lv.hasFocus(); // Enter
         FolderListItem *item = ((FolderListItem *)it)->folder()->folderListItem();
         folders.setCurrentItem(item);
+        if (inList)
+            lv.setFocus();
     } else if (it->type() == WindowListItem::WindowType) {
         MyWidget *w = ((WindowListItem *)it)->window();
         if (!w)
             return;
-        if (d_workspace.activeSubWindow() != w)
+        if (currentWindow() != w)
             activateSubWindow(w);
-        else {
-            if (!w->isMaximized())
-                w->setMaximized();
-            else
-                w->setNormal();
+        if (tabbedWindows) { // a tab always fills the work area; the keys are for the window now
+            QWidget *inside = w->focusWidget() ? w->focusWidget() : w->widget();
+            if (inside)
+                inside->setFocus();
+            return;
         }
+        if (!w->isMaximized())
+            w->setMaximized();
+        else
+            w->setNormal();
     }
 }
 
@@ -12809,7 +15346,7 @@ void ApplicationWindow::hideFolderWindows(Folder *f)
 {
     QList<MyWidget *> lst = f->windowsList();
     foreach (MyWidget *w, lst)
-        w->hide();
+        w->hideInTabs();
 
     if ((f->children()).isEmpty())
         return;
@@ -12823,7 +15360,7 @@ void ApplicationWindow::hideFolderWindows(Folder *f)
     while (item && item->depth() >= initial_depth) {
         lst = item->folder()->windowsList();
         foreach (MyWidget *w, lst)
-            w->hide();
+            w->hideInTabs();
         it++;
         item = (FolderListItem *)(*it);
     }
@@ -12833,6 +15370,16 @@ bool ApplicationWindow::changeFolder(Folder *newFolder, bool force)
 {
     if (current_folder == newFolder && !force)
         return false;
+
+    // The signals of the windows are not blocked: QMdiArea needs them to know which one is active.
+    // Without that currentWindow() was another window than the one on the screen, and a double click
+    // or a menu of a graph did nothing.
+    struct Changing
+    {
+        bool &flag;
+        Changing(bool &f) : flag(f) { flag = true; }
+        ~Changing() { flag = false; }
+    } changing { d_changingFolder };
 
     deactivateFolders();
     newFolder->folderListItem()->setActive(true);
@@ -12852,6 +15399,7 @@ bool ApplicationWindow::changeFolder(Folder *newFolder, bool force)
     hideFolderWindows(oldFolder);
     current_folder = newFolder;
 
+    d_pluginItems.clear(); // the lines of the plugin windows go with the others
     lv.clear();
 
     QObjectList folderLst = newFolder->children();
@@ -12862,27 +15410,31 @@ bool ApplicationWindow::changeFolder(Folder *newFolder, bool force)
 
     QList<MyWidget *> lst = newFolder->windowsList();
     foreach (MyWidget *w, lst) {
-        w->blockSignals(true);
         if (!hiddenWindows.contains(w) && !outWindows.contains(w)
             && show_windows_policy != HideAll) {
             // show only windows in the current folder which are not hidden by the user
-            if (w->status() == MyWidget::Normal)
-                w->showNormal();
-            else if (w->status() == MyWidget::Minimized)
+            if (w->status() == MyWidget::Minimized)
                 w->showMinimized();
+            else if (tabbedWindows) { // every tab is maximized
+                if (w->status() != MyWidget::Hidden)
+                    w->showMaximized();
+            } else if (w->status() == MyWidget::Normal
+                       || (w->status() == MyWidget::Maximized && w != active_window))
+                w->showNormal();
         } else
             w->setStatus(MyWidget::Hidden);
 
         addListViewItem(w);
     }
+    syncPluginItems();
 
     if (!(newFolder->children()).isEmpty()) {
         FolderListItem *fi = newFolder->folderListItem();
         FolderListItem *item = (FolderListItem *)fi->child(0);
-        if (!item)
-            return false;
-        int initial_depth = item->depth();
-        QTreeWidgetItemIterator it(item);
+        int initial_depth = item ? item->depth() : 0;
+        QTreeWidgetItemIterator it(fi);
+        if (item)
+            it = QTreeWidgetItemIterator(item);
         while (item && item->depth() >= initial_depth) { // show/hide windows in subfolders
             lst = ((Folder *)item->folder())->windowsList();
             foreach (MyWidget *w, lst) {
@@ -12893,7 +15445,7 @@ bool ApplicationWindow::changeFolder(Folder *newFolder, bool force)
                         else if (w->status() == MyWidget::Minimized)
                             w->showMinimized();
                     } else if (w->isVisible())
-                        w->hide();
+                        w->hideInTabs();
                 }
             }
             it++;
@@ -12904,7 +15456,7 @@ bool ApplicationWindow::changeFolder(Folder *newFolder, bool force)
     d_workspace.blockSignals(false);
 
     if (active_window) {
-        d_workspace.setActiveSubWindow(active_window);
+        makeActive(active_window);
         if (active_window_state == MyWidget::Minimized)
             active_window->showMinimized(); // d_workspace.setActiveWindow() makes minimized windows
                                             // to be shown normally
@@ -12916,8 +15468,6 @@ bool ApplicationWindow::changeFolder(Folder *newFolder, bool force)
                 ((Graph3D *)active_window)->setIgnoreFonts(false);
         }
         current_folder->setActiveWindow(active_window);
-        customMenu(active_window);
-        customToolBars(active_window);
     }
 
     if (old_active_window) {
@@ -12925,8 +15475,15 @@ bool ApplicationWindow::changeFolder(Folder *newFolder, bool force)
         oldFolder->setActiveWindow(old_active_window);
     }
 
-    foreach (MyWidget *w, newFolder->windowsList())
-        w->blockSignals(false);
+    if (folders.currentItem() != newFolder->folderListItem()) { // from a script
+        const bool blocked = folders.blockSignals(true);
+        folders.setCurrentItem(newFolder->folderListItem());
+        folders.blockSignals(blocked);
+    }
+
+    d_changingFolder = false;
+    d_marked = nullptr; // the list is new
+    windowActivated(active_window ? active_window : currentWindow()); // menus, toolbars, properties
 
     return true;
 }
@@ -12947,19 +15504,20 @@ void ApplicationWindow::addListViewItem(MyWidget *w)
 
     WindowListItem *it = new WindowListItem(&lv, w);
     if (w->inherits("Matrix")) {
-        it->setIcon(0, QIcon(QPixmap(":/matrix.xpm")));
+        it->setIcon(0, themeIcon("matrix", ":/matrix.xpm"));
         it->setText(1, tr("Matrix"));
     } else if (w->inherits("Table")) {
-        it->setIcon(0, QIcon(QPixmap(":/worksheet.xpm")));
+        it->setIcon(0, themeIcon("worksheet", ":/worksheet.xpm"));
         it->setText(1, tr("Table"));
     } else if (w->inherits("Note")) {
-        it->setIcon(0, QIcon(QPixmap(":/note.xpm")));
-        it->setText(1, tr("Note"));
+        const NoteKind k = noteKind(w->name());
+        it->setIcon(0, noteIcon(k));
+        it->setText(1, k.type);
     } else if (w->inherits("MultiLayer")) {
-        it->setIcon(0, QIcon(QPixmap(":/graph.xpm")));
+        it->setIcon(0, themeIcon("graph", ":/graph.xpm"));
         it->setText(1, tr("Graph"));
     } else if (w->inherits("Graph3D")) {
-        it->setIcon(0, QIcon(QPixmap(":/trajectory.xpm")));
+        it->setIcon(0, themeIcon("trajectory", ":/trajectory.xpm"));
         it->setText(1, tr("3D Graph"));
     }
 
@@ -12967,18 +15525,20 @@ void ApplicationWindow::addListViewItem(MyWidget *w)
     it->setText(2, w->aspect());
     it->setText(3, w->birthDate());
     it->setText(4, w->windowLabel());
+    if (d_changedWindows.contains(w))
+        it->setText(5, QString::fromUtf8("\u25CF"));
+    styleWindowListItem(it, w->status() == MyWidget::Hidden);
 }
 
-void ApplicationWindow::windowProperties()
+void ApplicationWindow::windowProperties(MyWidget *w)
 {
-    WindowListItem *it = (WindowListItem *)lv.currentItem();
-    MyWidget *w = it->window();
     if (!w)
         return;
 
     QMessageBox *mbox =
             new QMessageBox(tr("Properties"), QString(), QMessageBox::NoIcon, QMessageBox::Ok,
                             QMessageBox::NoButton, QMessageBox::NoButton, this);
+    mbox->setAttribute(Qt::WA_DeleteOnClose);
 
     QString s = QString(w->name()) + "\n\n";
     s += "\n\n\n";
@@ -13001,9 +15561,11 @@ void ApplicationWindow::windowProperties()
         mbox->setIconPixmap(QPixmap(":/trajectory.xpm"));
         s += tr("Type") + ": " + tr("3D Graph") + "\n\n";
     }
-    s += tr("Path") + ": " + current_folder->path() + "\n\n";
+    s += tr("Path") + ": " + (w->folder() ? w->folder() : current_folder)->path() + "\n\n";
     s += tr("Created") + ": " + w->birthDate() + "\n\n";
-    s += tr("Status") + ": " + it->text(2) + "\n\n";
+    const QString status = hidden(w) ? tr("Hidden") : w->status() == MyWidget::Minimized ? tr("Minimized")
+            : w->status() == MyWidget::Maximized ? tr("Maximized") : tr("Normal");
+    s += tr("Status") + ": " + status + "\n\n";
     mbox->setText(s);
     mbox->show();
 }
@@ -13023,6 +15585,17 @@ void ApplicationWindow::addFolderListViewItem(Folder *f)
 void ApplicationWindow::find(const QString &s, bool windowNames, bool labels, bool folderNames,
                              bool caseSensitive, bool partialMatch, bool subfolders)
 {
+    // the folders below the current one, not those that come after it in the tree
+    QList<FolderListItem *> below;
+    std::function<void(QTreeWidgetItem *)> collect = [&](QTreeWidgetItem *parent) {
+        for (int i = 0; parent && i < parent->childCount(); i++) {
+            below << static_cast<FolderListItem *>(parent->child(i));
+            collect(parent->child(i));
+        }
+    };
+    if (subfolders)
+        collect(folders.currentItem());
+
     if (windowNames || labels) {
         MyWidget *w =
                 current_folder->findWindow(s, windowNames, labels, caseSensitive, partialMatch);
@@ -13032,9 +15605,7 @@ void ApplicationWindow::find(const QString &s, bool windowNames, bool labels, bo
         }
 
         if (subfolders) {
-            FolderListItem *item = (FolderListItem *)folders.currentItem()->child(0);
-            QTreeWidgetItemIterator it(item);
-            while (item) {
+            for (FolderListItem *item : below) {
                 Folder *f = item->folder();
                 MyWidget *w = f->findWindow(s, windowNames, labels, caseSensitive, partialMatch);
                 if (w) {
@@ -13042,8 +15613,6 @@ void ApplicationWindow::find(const QString &s, bool windowNames, bool labels, bo
                     activateSubWindow(w);
                     return;
                 }
-                it++;
-                item = (FolderListItem *)(*it);
             }
         }
     }
@@ -13056,17 +15625,12 @@ void ApplicationWindow::find(const QString &s, bool windowNames, bool labels, bo
         }
 
         if (subfolders) {
-            FolderListItem *item = (FolderListItem *)folders.currentItem()->child(0);
-            QTreeWidgetItemIterator it(item);
-            while (item) {
+            for (FolderListItem *item : below) {
                 Folder *f = item->folder()->findSubfolder(s, caseSensitive, partialMatch);
                 if (f) {
                     folders.setCurrentItem(f->folderListItem());
                     return;
                 }
-
-                it++;
-                item = (FolderListItem *)(*it);
             }
         }
     }
@@ -13077,192 +15641,454 @@ void ApplicationWindow::find(const QString &s, bool windowNames, bool labels, bo
 
 void ApplicationWindow::dropFolderItems(QTreeWidgetItem *dest)
 {
-    if (!dest || draggedItems.isEmpty())
+    const QList<QTreeWidgetItem *> items = draggedItems;
+    draggedItems.clear(); // the lines may be deleted below
+    if (!dest || dest->type() != FolderListItem::FolderType || items.isEmpty())
         return;
 
     Folder *dest_f = ((FolderListItem *)dest)->folder();
-
-    QTreeWidgetItem *it;
-    QStringList subfolders = dest_f->subfolders();
-
-    foreach (it, draggedItems) {
+    FolderListItem *dest_item = dest_f->folderListItem();
+    QList<Folder *> moving;
+    QList<MyWidget *> windows;
+    for (QTreeWidgetItem *it : items) {
         if (it->type() == FolderListItem::FolderType) {
             Folder *f = ((FolderListItem *)it)->folder();
-            FolderListItem *src = f->folderListItem();
-            if (dest_f == f) {
-                QMessageBox::critical(this, "Error", tr("Cannot move an object to itself!"));
-                return;
-            }
-
-            if (((FolderListItem *)dest)->isChildOf(src)) {
-                QMessageBox::critical(this, "Error",
+            if (f == dest_f || f->parent() == dest_f || !f->parent())
+                continue; // dropped where it is
+            if (dest_item->isChildOf(f->folderListItem())) {
+                QMessageBox::critical(this, tr("Error"),
                                       tr("Cannot move a parent folder into a child folder!"));
-                draggedItems.clear();
-                folders.setCurrentItem(current_folder->folderListItem());
                 return;
             }
-
-            Folder *parent = (Folder *)f->parent();
-            if (!parent)
-                parent = projectFolder();
-            if (dest_f == parent)
-                return;
-
-            if (subfolders.contains(f->name())) {
-                QMessageBox::critical(this, tr("SciDAVis") + " - " + tr("Skipped moving folder"),
-                                      tr("The destination folder already contains a folder called "
-                                         "'%1'! Folder skipped!")
-                                              .arg(f->name()));
-            } else
-                moveFolder(src, (FolderListItem *)dest);
-        } else {
-            if (dest_f == current_folder)
-                return;
-
+            moving << f;
+        } else if (it->type() == WindowListItem::WindowType) {
             MyWidget *w = ((WindowListItem *)it)->window();
-            if (w) {
-                current_folder->removeWindow(w);
-                w->hide();
-                dest_f->addWindow(w);
-                delete it;
-            }
+            if (w && w->folder() != dest_f)
+                windows << w;
         }
     }
 
-    draggedItems.clear();
-    current_folder = dest_f;
-    folders.setCurrentItem(dest_f->folderListItem());
-    changeFolder(dest_f, true);
-    folders.setFocus();
+    bool moved = false;
+    for (MyWidget *w : windows) {
+        w->folder()->removeWindow(w);
+        w->hideInTabs();
+        dest_f->addWindow(w);
+        moved = true;
+    }
+    for (Folder *f : moving) {
+        if (dest_f->subfolders().contains(f->name())) {
+            QMessageBox::critical(this, tr("SciDAVis") + " - " + tr("Skipped moving folder"),
+                                  tr("The destination folder already contains a folder called "
+                                     "'%1'! Folder skipped!")
+                                          .arg(f->name()));
+            continue;
+        }
+        moveFolder(f->folderListItem(), dest_item);
+        moved = true;
+    }
+    if (!moved)
+        return;
+
+    // the user stays in the same folder
+    changeFolder(current_folder, true);
     modifiedProject();
 }
 
 void ApplicationWindow::moveFolder(FolderListItem *src, FolderListItem *dest)
 {
-    folders.blockSignals(true);
+    const bool blocked = folders.blockSignals(true);
 
-    Folder *dest_f = dest->folder();
-    Folder *src_f = src->folder();
+    // a copy of the folder with its windows, then of each of its subfolders
+    std::function<void(Folder *, FolderListItem *)> copy = [&](Folder *from, FolderListItem *parent) {
+        Folder *to = &parent->folder()->addChild<Folder>(from->name());
+        to->setBirthDate(from->birthDate());
+        to->setModificationDate(from->modificationDate());
 
-    dest_f = &dest_f->addChild<Folder>(src_f->name());
-    dest_f->setBirthDate(src_f->birthDate());
-    dest_f->setModificationDate(src_f->modificationDate());
+        FolderListItem *item = new FolderListItem(parent, to);
+        item->setText(0, from->name());
+        item->setActive(false);
+        to->setFolderListItem(item);
 
-    FolderListItem *copy_item = new FolderListItem(dest, dest_f);
-    copy_item->setText(0, src_f->name());
-    dest_f->setFolderListItem(copy_item);
-
-    QList<MyWidget *> lst = src_f->windowsList();
-    foreach (MyWidget *w, lst) {
-        src_f->removeWindow(w);
-        w->hide();
-        dest_f->addWindow(w);
-    }
-
-    if (!(src_f->children()).isEmpty()) {
-        FolderListItem *item = (FolderListItem *)src->child(0);
-        int initial_depth = item->depth();
-        QTreeWidgetItemIterator it(item);
-        while (item && item->depth() >= initial_depth) {
-            src_f = (Folder *)item->folder();
-
-            dest_f = &dest_f->addChild<Folder>(src_f->name());
-            dest_f->setBirthDate(src_f->birthDate());
-            dest_f->setModificationDate(src_f->modificationDate());
-
-            copy_item = new FolderListItem(copy_item, dest_f);
-            copy_item->setText(0, src_f->name());
-            dest_f->setFolderListItem(copy_item);
-
-            lst = QList<MyWidget *>(src_f->windowsList());
-            foreach (MyWidget *w, lst) {
-                src_f->removeWindow(w);
-                w->hide();
-                dest_f->addWindow(w);
-            }
-
-            it++;
-            item = (FolderListItem *)(*it);
+        MyWidget *active = from->activeWindow();
+        for (MyWidget *w : from->windowsList()) {
+            from->removeWindow(w);
+            w->hideInTabs();
+            to->addWindow(w);
         }
-    }
+        to->setActiveWindow(active);
+        for (Folder *f : from->folders())
+            copy(f, item);
+        item->setExpanded(from->folderListItem()->isExpanded());
+        if (current_folder == from) // it goes on being the folder on the screen
+            current_folder = to;
+    };
+    copy(src->folder(), dest);
 
-    src_f = src->folder();
-    delete src_f;
+    delete src->folder();
     delete src;
-    folders.blockSignals(false);
+    folders.blockSignals(blocked);
 }
 
 #ifdef SEARCH_FOR_UPDATES
 
-void ApplicationWindow::searchForUpdates()
-{
-    int choice = QMessageBox::question(
-            this, versionString(),
-            tr("SciDAVis will now try to determine whether a new version of SciDAVis is available. "
-               "Please modify your firewall settings in order to allow SciDAVis to connect to the "
-               "internet.")
-                    + "\n" + tr("Do you wish to continue?"),
-            QMessageBox::Yes | QMessageBox::Default, QMessageBox::No | QMessageBox::Escape);
+// Updates come from the latest GitHub release of the project: nothing is sent or checked by
+// itself, only when the menu item is chosen. The release carries a portable .zip of the program
+// folder; it is downloaded next to the program, and a small PowerShell script replaces the files
+// after the program has quit (scidavis.ini and other settings are left alone) and starts it again.
 
-    if (choice == QMessageBox::Yes) {
-        // http.get(QNetworkRequest(QUrl("http://scidavis.sourceforge.net/current_version.txt")));
-        http.get(QNetworkRequest(QUrl("https://raw.githubusercontent.com/highperformancecoder/"
-                                      "scidavis/master/libscidavis/src/version.cpp")));
-    }
+static QList<int> updateVersionParts(const QString &s)
+{
+    QString t = s.trimmed();
+    if (t.startsWith('v', Qt::CaseInsensitive))
+        t.remove(0, 1);
+    QList<int> v;
+    foreach (const QString &p, t.split(QRegularExpression("[^0-9]+"), Qt::SkipEmptyParts))
+        v << p.toInt();
+    return v;
 }
 
-void ApplicationWindow::receivedVersionFile(QNetworkReply *netreply)
+static bool updateIsNewer(const QString &tag, const QString &current)
 {
-    if (netreply->error() != QNetworkReply::NoError) {
-        QMessageBox::warning(
-                this, tr("HTTP get version file"),
-                tr("Error while fetching version file with HTTP: %1.").arg(netreply->error()));
+    QList<int> a = updateVersionParts(tag), b = updateVersionParts(current);
+    while (a.size() < b.size())
+        a << 0;
+    while (b.size() < a.size())
+        b << 0;
+    for (int i = 0; i < a.size(); ++i)
+        if (a[i] != b[i])
+            return a[i] > b[i];
+    return false;
+}
+
+static bool isSafeUpdateTag(const QString &tag)
+{
+    static const QRegularExpression valid(QStringLiteral("^[0-9A-Za-z._-]{1,64}$"));
+    return valid.match(tag).hasMatch() && !tag.contains(QLatin1String(".."));
+}
+
+static bool isAllowedUpdateUrl(const QUrl &u)
+{
+    if (!u.isValid())
+        return false;
+    if (qEnvironmentVariableIsSet("SCIDAVIS_UPDATE_TEST_API")) {
+        const QUrl testApi(qEnvironmentVariable("SCIDAVIS_UPDATE_TEST_API"));
+        return u.scheme() == testApi.scheme()
+                && u.host().compare(testApi.host(), Qt::CaseInsensitive) == 0
+                && u.port() == testApi.port();
+    }
+    if (u.scheme() != QLatin1String("https"))
+        return false;
+    const QString host = u.host().toLower();
+    return host == QLatin1String("github.com")
+            || host.endsWith(QLatin1String(".githubusercontent.com"));
+}
+
+static QString extractExpectedSha256(const QString &notes, const QString &assetName)
+{
+    static const QRegularExpression shaRe(QStringLiteral("\\b([0-9a-fA-F]{64})\\b"));
+    const QStringList lines = notes.split('\n');
+    // Prefer a line mentioning both the asset name (or SHA-256) and a 64-hex digest.
+    for (const QString &line : lines) {
+        if (!assetName.isEmpty() && line.contains(assetName, Qt::CaseInsensitive)) {
+            const auto m = shaRe.match(line);
+            if (m.hasMatch())
+                return m.captured(1).toLower();
+        }
+    }
+    for (const QString &line : lines) {
+        if (line.contains(QLatin1String("SHA-256"), Qt::CaseInsensitive)
+            || line.contains(QLatin1String("SHA256"), Qt::CaseInsensitive)) {
+            const auto m = shaRe.match(line);
+            if (m.hasMatch())
+                return m.captured(1).toLower();
+        }
+    }
+    return QString();
+}
+
+void ApplicationWindow::searchForUpdates()
+{
+    const bool silent = autoSearchUpdatesRequest;
+    autoSearchUpdatesRequest = false;
+    // SCIDAVIS_UPDATE_TEST_API: another address for the release information (for testing the updater)
+    QNetworkRequest req(QUrl(qEnvironmentVariableIsSet("SCIDAVIS_UPDATE_TEST_API")
+                                     ? qEnvironmentVariable("SCIDAVIS_UPDATE_TEST_API")
+                                     : QString("https://api.github.com/repos/" UPDATE_REPO
+                                               "/releases/latest")));
+    // the repository may be moved or renamed: GitHub answers the old address with a redirect
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                     QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setRawHeader("Accept", "application/vnd.github+json");
+    req.setRawHeader("User-Agent", "SciDAVis-updater");
+    if (!silent)
+        statusBar()->showMessage(tr("Looking for a newer version..."), 5000);
+    QNetworkReply *reply = http.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, silent]() {
+        reply->deleteLater();
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (code == 403 || code == 429) { // anonymous API limit: ask the web page instead
+            QNetworkRequest r2(QUrl("https://github.com/" UPDATE_REPO "/releases/latest"));
+            r2.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                            QNetworkRequest::ManualRedirectPolicy);
+            r2.setRawHeader("User-Agent", "SciDAVis-updater");
+            QNetworkReply *web = http.get(r2);
+            connect(web, &QNetworkReply::finished, this, [this, web, silent]() {
+                web->deleteLater();
+                const QString loc = web->header(QNetworkRequest::LocationHeader).toUrl().toString();
+                const QString tag = loc.section("/tag/", 1, 1);
+                if (!isSafeUpdateTag(tag)) {
+                    if (!silent)
+                        QMessageBox::warning(this, tr("Search for Updates"),
+                                             tr("Could not find the latest release."));
+                    return;
+                }
+                // Without the API JSON we have no release notes / SHA-256 to verify:
+                // offer the release page instead of unverified auto-install.
+                updateFound(tag, QString(), QString(), QString(), silent);
+            });
+            return;
+        }
+        if (reply->error() != QNetworkReply::NoError) {
+            if (!silent)
+                QMessageBox::warning(this, tr("Search for Updates"),
+                                     tr("Could not reach GitHub: %1").arg(reply->errorString()));
+            return;
+        }
+        const QJsonObject o = QJsonDocument::fromJson(reply->readAll()).object();
+        const QString tag = o.value("tag_name").toString();
+        if (!isSafeUpdateTag(tag)) {
+            if (!silent)
+                QMessageBox::warning(this, tr("Search for Updates"),
+                                     tr("The answer of the server could not be understood."));
+            return;
+        }
+        const QString ver = tag.startsWith('v') ? tag.mid(1) : tag;
+        const QString expectedAsset = QString("SciDAVis-%1-win64-portable.zip").arg(ver);
+        QString url;
+        foreach (const QJsonValue &v, o.value("assets").toArray()) {
+            const QJsonObject asset = v.toObject();
+            if (asset.value("name").toString().compare(expectedAsset, Qt::CaseInsensitive) == 0) {
+                const QString candidate = asset.value("browser_download_url").toString();
+                if (isAllowedUpdateUrl(QUrl(candidate)))
+                    url = candidate;
+                break;
+            }
+        }
+        const QString notes = o.value("body").toString();
+        const QString expectedSha256 = extractExpectedSha256(notes, expectedAsset);
+        updateFound(tag, url, notes, expectedSha256, silent);
+    });
+}
+
+void ApplicationWindow::updateFound(const QString &tag, const QString &url, const QString &notes,
+                                    const QString &expectedSha256, bool silent)
+{
+    // SCIDAVIS_UPDATE_TEST_VERSION: pretend to be another version (for testing the updater)
+    const QString current = qEnvironmentVariableIsSet("SCIDAVIS_UPDATE_TEST_VERSION")
+            ? qEnvironmentVariable("SCIDAVIS_UPDATE_TEST_VERSION")
+            : SciDAVis::schemaVersion().section(' ', 1);
+    if (!updateIsNewer(tag, current)) {
+        if (!silent)
+            QMessageBox::information(this, versionString(),
+                                     tr("No updates available. You are already running the latest "
+                                        "version (%1).")
+                                             .arg(current));
         return;
     }
-
-    version_buffer = netreply->readAll();
-
-    if (version_buffer.size() > 0) {
-        QString available_versionString = QString();
-        int available_version = 0;
-        bool intok = false;
-        QTextStream t(version_buffer);
-        t.setCodec(QTextCodec::codecForName("UTF-8"));
-        QStringList version_lines = t.readAll().split('\n');
-
-        if (version_lines.count() == 1) {
-            QStringList list = version_lines.at(0).split(".");
-            if (list.count() > 2)
-                available_version = (list.at(0).toInt() << 16) + (list.at(1).toInt() << 8)
-                        + list.at(2).toInt(&intok);
-            available_versionString = version_lines.at(0);
-        } else if (version_lines.count() > 2) {
-            available_version = version_lines.at(1).split('=').at(1).split(';').at(0).toInt(&intok);
-            available_versionString = version_lines.at(2).split('=').at(1).split('"').at(1);
-        }
-
-        if (intok) {
-            if (available_version > SciDAVis::version()) {
-                if (QMessageBox::question(this, tr("Updates Available"),
-                                          tr("There is a newer version of SciDAVis (%1) available "
-                                             "for download. Would you like to download it now?")
-                                                  .arg(available_versionString),
-                                          QMessageBox::Yes | QMessageBox::Default,
-                                          QMessageBox::No | QMessageBox::Escape)
-                    == QMessageBox::Yes)
-                    QDesktopServices::openUrl(QUrl(DOWNLOAD_URI));
-            } else {
-                QMessageBox::information(
-                        this, versionString(),
-                        tr("No updates available. You are already running the latest version."));
+    QString text = tr("A newer version of SciDAVis is available: %1 (you have %2).")
+                           .arg(tag, current);
+    if (!notes.trimmed().isEmpty()) {
+        // the release notes on GitHub are Markdown: show them as tidy plain text (headings, "•" lists)
+        QString plain;
+        const QStringList lines = notes.split('\n');
+        for (QString line : lines) {
+            line = line.trimmed();
+            if (line.contains("SHA-256") || line.startsWith("Portable zip") || line == "---")
+                continue;
+            line.remove("**").remove('`');
+            line.replace(QRegularExpression("\\[([^\\]]*)\\]\\([^)]*\\)"), "\\1"); // [text](url) -> text
+            if (line.startsWith('#')) {
+                line = line.mid(line.indexOf(' ') + 1).trimmed() + ":";
+                if (!plain.isEmpty())
+                    plain += "\n";
+            } else if (line.startsWith("- ") || line.startsWith("* ")) {
+                line = QString::fromUtf8("\u2022 ") + line.mid(2);
+            } else if (line.isEmpty() && (plain.isEmpty() || plain.endsWith("\n\n"))) {
+                continue;
             }
-        } else
-            QMessageBox::information(this, tr("Invalid version file"),
-                                     tr("The version file (contents: \"%1\") could not be decoded "
-                                        "into a valid version number.")
-                                             .arg(version_lines.join("\n")));
-        autoSearchUpdatesRequest = false;
+            plain += line + "\n";
+        }
+        plain = plain.trimmed();
+        plain.replace(QRegularExpression("\n{3,}"), "\n\n");
+        text += "\n\n" + plain.left(1200) + (plain.size() > 1200 ? " ..." : "");
     }
+    QMessageBox box(QMessageBox::Question, tr("Updates Available"), text, QMessageBox::NoButton,
+                    this);
+    QPushButton *install = nullptr;
+#ifdef Q_OS_WIN
+    if (!url.isEmpty() && !expectedSha256.isEmpty() && isSafeUpdateTag(tag)
+        && isAllowedUpdateUrl(QUrl(url)))
+        install = box.addButton(tr("Download and install"), QMessageBox::AcceptRole);
+#endif
+    QPushButton *page = box.addButton(tr("Release page"), QMessageBox::ActionRole);
+    box.addButton(QMessageBox::Cancel);
+    box.exec();
+    if (install && box.clickedButton() == install)
+        installUpdate(url, tag, expectedSha256);
+    else if (box.clickedButton() == page)
+        QDesktopServices::openUrl(QUrl(DOWNLOAD_URI));
+}
+
+void ApplicationWindow::installUpdate(const QString &url, const QString &tag,
+                                      const QString &expectedSha256)
+{
+    if (!isSafeUpdateTag(tag) || !isAllowedUpdateUrl(QUrl(url)) || expectedSha256.size() != 64) {
+        QMessageBox::warning(this, tr("Search for Updates"),
+                             tr("Downloading failed: invalid or unverified update source."));
+        return;
+    }
+    const QDir appDir(QCoreApplication::applicationDirPath());
+    appDir.mkpath("update");
+    const QString zip = appDir.filePath("update/SciDAVis-" + tag + ".zip");
+    QFile *file = new QFile(zip, this);
+    if (!file->open(QIODevice::WriteOnly)) {
+        QMessageBox::warning(this, tr("Search for Updates"),
+                             tr("Cannot write to the program folder (%1). Download the new version "
+                                "from the release page instead.")
+                                     .arg(QDir::toNativeSeparators(appDir.absolutePath())));
+        delete file;
+        QDesktopServices::openUrl(QUrl(DOWNLOAD_URI));
+        return;
+    }
+    QNetworkRequest req((QUrl(url)));
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                     QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setRawHeader("User-Agent", "SciDAVis-updater");
+    QNetworkReply *reply = http.get(req);
+    auto hasher = QSharedPointer<QCryptographicHash>::create(QCryptographicHash::Sha256);
+    QProgressDialog *pd = new QProgressDialog(tr("Downloading SciDAVis %1...").arg(tag),
+                                              tr("Cancel"), 0, 1000, this);
+    pd->setWindowTitle(tr("Updates Available"));
+    pd->setWindowModality(Qt::WindowModal);
+    pd->setAutoClose(false);
+    pd->setAutoReset(false);
+    pd->setMinimumDuration(0);
+    pd->setValue(0);
+    connect(pd, &QProgressDialog::canceled, reply, &QNetworkReply::abort);
+    connect(reply, &QNetworkReply::readyRead, this, [reply, file, hasher]() {
+        const QByteArray chunk = reply->readAll();
+        hasher->addData(chunk);
+        file->write(chunk);
+    });
+    connect(reply, &QNetworkReply::downloadProgress, this, [pd](qint64 got, qint64 total) {
+        if (total > 0)
+            pd->setValue(int(1000.0 * got / total));
+    });
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, file, pd, zip, hasher, expectedSha256]() {
+                const QByteArray tail = reply->readAll();
+                hasher->addData(tail);
+                file->write(tail);
+                file->close();
+                const bool cancelled = reply->error() == QNetworkReply::OperationCanceledError;
+                const bool hostOk = isAllowedUpdateUrl(reply->url());
+                const QString actualSha256 = QString::fromLatin1(hasher->result().toHex());
+                const bool shaOk = actualSha256.compare(expectedSha256, Qt::CaseInsensitive) == 0;
+                const bool sizeOk = QFileInfo(zip).size() > (1 << 20);
+                const bool ok = reply->error() == QNetworkReply::NoError && hostOk && sizeOk
+                        && shaOk;
+                QString err = reply->errorString();
+                if (reply->error() == QNetworkReply::NoError) {
+                    if (!hostOk)
+                        err = tr("Download redirected to an untrusted host.");
+                    else if (!sizeOk)
+                        err = tr("Downloaded archive is too small.");
+                    else if (!shaOk)
+                        err = tr("SHA-256 checksum mismatch.");
+                }
+                reply->deleteLater();
+                pd->close();
+                pd->deleteLater();
+                file->deleteLater();
+                if (ok) {
+                    applyUpdate(zip);
+                    return;
+                }
+                QFile::remove(zip);
+                if (!cancelled)
+                    QMessageBox::warning(this, tr("Search for Updates"),
+                                         tr("Downloading failed: %1").arg(err));
+            });
+}
+
+void ApplicationWindow::applyUpdate(const QString &zip)
+{
+    const QString appDir = QDir::toNativeSeparators(QCoreApplication::applicationDirPath());
+    const QString script = QDir(QCoreApplication::applicationDirPath()).filePath("update/apply.ps1");
+    QFile f(script);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        QMessageBox::warning(this, tr("Search for Updates"), tr("Cannot write %1").arg(script));
+        return;
+    }
+    f.write(QByteArray(R"PS(param([int]$ProcId, [string]$App, [string]$Zip)
+$ErrorActionPreference = 'Stop'
+$log = Join-Path $App 'update\update.log'
+function Log($m) { Add-Content -LiteralPath $log -Value ("{0:s} {1}" -f (Get-Date), $m) }
+try {
+    Log "waiting for process $ProcId"
+    $p = Get-Process -Id $ProcId -ErrorAction SilentlyContinue
+    if ($p -and -not $p.WaitForExit(600000)) { Log 'the program did not exit, update cancelled'; exit 1 }
+    Start-Sleep -Seconds 1
+    $new = Join-Path $App 'update\new'
+    if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Recurse -Force }
+    New-Item -ItemType Directory -Path $new | Out-Null
+    $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
+    if (Test-Path -LiteralPath $tar) {
+        & $tar -xf $Zip -C $new
+        if ($LASTEXITCODE -ne 0) { throw "tar exit code $LASTEXITCODE" }
+    } else {
+        Expand-Archive -LiteralPath $Zip -DestinationPath $new -Force
+    }
+    $src = $new
+    if (-not (Test-Path -LiteralPath (Join-Path $src 'scidavis.exe'))) {
+        $d = Get-ChildItem -LiteralPath $new -Directory | Select-Object -First 1
+        if ($d) { $src = $d.FullName }
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $src 'scidavis.exe'))) { throw 'scidavis.exe is not in the archive' }
+    # other processes of the program (IPython kernel, helpers) may still hold files in the folder
+    for ($i = 0; $i -lt 60; $i++) {
+        $busy = Get-Process | Where-Object { $_.Id -ne $PID -and $_.Path -and $_.Path.StartsWith($App, [StringComparison]::OrdinalIgnoreCase) }
+        if (-not $busy) { break }
+        if ($i -eq 0) { Log ('waiting for: ' + (($busy | ForEach-Object { $_.ProcessName + ' ' + $_.Id }) -join ', ')) }
+        Start-Sleep -Seconds 1
+    }
+    # settings (scidavis.ini) stay as they are; a file that is still locked is retried for a minute
+    $out = robocopy $src $App /E /XF scidavis.ini /R:20 /W:3 /NJH /NJS /NP /NDL
+    $rc = $LASTEXITCODE
+    if ($rc -ge 8) {
+        foreach ($l in ($out | Where-Object { $_ -match '\(0x[0-9A-Fa-f]{8}\)|ERROR' })) { Log $l }
+        throw "robocopy exit code $rc"
+    }
+    Log 'files replaced'
+    Remove-Item -LiteralPath $new -Recurse -Force
+    Remove-Item -LiteralPath $Zip -Force
+} catch {
+    Log "ERROR: $_"
+}
+Start-Process -FilePath (Join-Path $App 'scidavis.exe') -WorkingDirectory $App
+)PS"));
+    f.close();
+    QMessageBox::information(this, tr("Updates Available"),
+                             tr("The new version is downloaded. SciDAVis will now close, install "
+                                "it and start again (your settings are kept)."));
+    QProcess::startDetached("powershell.exe",
+                            QStringList() << "-NoProfile" << "-ExecutionPolicy" << "Bypass"
+                                          << "-WindowStyle" << "Hidden" << "-File" << script
+                                          << "-ProcId" << QString::number(QCoreApplication::applicationPid())
+                                          << "-App" << appDir << "-Zip"
+                                          << QDir::toNativeSeparators(zip));
+    if (close()) // the user may cancel closing (unsaved project); the script then waits for the exit
+        QCoreApplication::quit();
 }
 
 #endif // defined SEARCH_FOR_UPDATES
@@ -13272,8 +16098,8 @@ void ApplicationWindow::receivedVersionFile(QNetworkReply *netreply)
   */
 void ApplicationWindow::toggle3DAnimation(bool on)
 {
-    if (d_workspace.activeSubWindow() && d_workspace.activeSubWindow()->inherits("Graph3D"))
-        ((Graph3D *)d_workspace.activeSubWindow())->animate(on);
+    if (currentWindow() && currentWindow()->inherits("Graph3D"))
+        ((Graph3D *)currentWindow())->animate(on);
 }
 
 QString ApplicationWindow::generateUniqueName(const QString &name, bool increment)
@@ -13306,7 +16132,7 @@ QString ApplicationWindow::generateUniqueName(const QString &name, bool incremen
 
 void ApplicationWindow::clearTable()
 {
-    Table *t = (Table *)d_workspace.activeSubWindow();
+    Table *t = (Table *)currentWindow();
     if (!t || !t->inherits("Table"))
         return;
 
@@ -13324,8 +16150,8 @@ void ApplicationWindow::clearTable()
   */
 void ApplicationWindow::togglePerspective(bool on)
 {
-    if (d_workspace.activeSubWindow() && d_workspace.activeSubWindow()->inherits("Graph3D")) {
-        ((Graph3D *)d_workspace.activeSubWindow())->setOrtho(!on);
+    if (currentWindow() && currentWindow()->inherits("Graph3D")) {
+        ((Graph3D *)currentWindow())->setOrtho(!on);
     }
 }
 
@@ -13334,8 +16160,8 @@ void ApplicationWindow::togglePerspective(bool on)
   */
 void ApplicationWindow::resetRotation()
 {
-    if (d_workspace.activeSubWindow() && d_workspace.activeSubWindow()->inherits("Graph3D")) {
-        ((Graph3D *)d_workspace.activeSubWindow())->setRotation(30, 0, 15);
+    if (currentWindow() && currentWindow()->inherits("Graph3D")) {
+        ((Graph3D *)currentWindow())->setRotation(30, 0, 15);
     }
 }
 
@@ -13344,14 +16170,33 @@ void ApplicationWindow::resetRotation()
   */
 void ApplicationWindow::fitFrameToLayer()
 {
-    if (!d_workspace.activeSubWindow() || !d_workspace.activeSubWindow()->inherits("Graph3D"))
+    if (!currentWindow() || !currentWindow()->inherits("Graph3D"))
         return;
 
-    ((Graph3D *)d_workspace.activeSubWindow())->findBestLayout();
+    ((Graph3D *)currentWindow())->findBestLayout();
 }
 
 ApplicationWindow::~ApplicationWindow()
 {
+    // With tabs the windows of the folders that are not open are outside of the workspace, see
+    // MyWidget::hideInTabs(): nobody else would delete them. The graphs go before their tables.
+    QList<MyWidget *> outside;
+    for (MyWidget *w : windowsList())
+        if (!w->parent())
+            w->inherits("Table") || w->inherits("Matrix") ? outside.append(w) : outside.prepend(w);
+    for (MyWidget *w : outside) {
+        w->removeEventFilter(this);
+        w->disconnect(this);
+        if (Folder *f = w->folder())
+            f->removeWindow(w);
+        delete w;
+    }
+
+    // The docks and the workspace are members and go one after another: a widget that dies after the
+    // workspace would still send its last event to eventFilter(), which asks the workspace.
+    for (QObject *o : findChildren<QObject *>())
+        o->removeEventFilter(this);
+
     if (lastCopiedLayer)
         delete lastCopiedLayer;
 
@@ -13385,6 +16230,8 @@ void ApplicationWindow::cascade()
     int y = 0;
 
     foreach (QWidget *w, windows) {
+        if (w->isHidden()) // of another folder, or hidden by the user
+            continue;
         w->activateWindow();
         w->showNormal();
         ((MyWidget *)w)->setStatus(MyWidget::Normal);
@@ -13406,6 +16253,7 @@ ApplicationWindow *ApplicationWindow::loadScript(const QString &fn, const QStrin
     app->applyUserSettings();
     bool isPython = fn.endsWith(".py", Qt::CaseInsensitive);
     app->m_batch = true;
+    qApp->setProperty("scidavisBatch", true); // calculation errors go to stderr, not to a modal box
     if (isPython)
         app->setScriptingLangForBatch("Python");
     else
@@ -13413,11 +16261,18 @@ ApplicationWindow *ApplicationWindow::loadScript(const QString &fn, const QStrin
     app->showMaximized();
     Note *script_note = app->newNote(fn);
     if (isPython) {
+        auto pyEscape = [](QString s) {
+            s.replace('\\', QStringLiteral("\\\\"));
+            s.replace('\'', QStringLiteral("\\'"));
+            s.replace('\r', QStringLiteral("\\r"));
+            s.replace('\n', QStringLiteral("\\n"));
+            return s;
+        };
         // copy any arguments into the sys.argv array
         script_note->insert("import sys\n");
-        QString prologue = "sys.argv=['" + fn + "'";
+        QString prologue = "sys.argv=['" + pyEscape(fn) + "'";
         for (auto &a : args)
-            prologue += ",'" + a + "'";
+            prologue += ",'" + pyEscape(a) + "'";
         prologue += "]\n";
         script_note->insert(prologue);
     }
@@ -13425,8 +16280,8 @@ ApplicationWindow *ApplicationWindow::loadScript(const QString &fn, const QStrin
     QApplication::restoreOverrideCursor();
     if (execute) {
         // we need to disable the redirect of stdio, as this is batch processing
-        Script *script = nullptr;
-        if (auto scriptEdit = script_note->findChild<ScriptEdit *>())
+        QPointer<Script> script; // gone if the script changes the scripting language
+        if (auto scriptEdit = script_note->findChild<CodeEdit *>())
             if ((script = scriptEdit->findChild<Script *>()))
                 script->batchMode = true;
         if (!script_note->executeAll())
@@ -13435,6 +16290,7 @@ ApplicationWindow *ApplicationWindow::loadScript(const QString &fn, const QStrin
             script->batchMode = false;
     }
     app->m_batch = false;
+    qApp->setProperty("scidavisBatch", false);
     return app;
 }
 
@@ -13472,10 +16328,10 @@ void ApplicationWindow::showStatusBarContextMenu(const QPoint &pos)
 
 QMenu *ApplicationWindow::showWindowMenuImpl(MyWidget *widget)
 {
-    d_workspace.setActiveSubWindow(widget); // FIXME not user-friendly, but can't be simply removed
+    makeActive(widget); // FIXME not user-friendly, but can't be simply removed
 
     QMenu *cm = new QMenu(this);
-    QMenu *depend_menu = new QMenu(this);
+    QMenu *depend_menu = new QMenu(cm);
 
     if (widget->inherits("Table"))
         cm->addAction(actionShowExportASCIIDialog);
@@ -13491,11 +16347,15 @@ QMenu *ApplicationWindow::showWindowMenuImpl(MyWidget *widget)
     if (!hidden(widget))
         cm->addAction(actionHideActiveWindow);
     cm->addAction(actionActivateWindow);
-    cm->addAction(actionMinimizeWindow);
-    cm->addAction(actionMaximizeWindow);
-    cm->addAction(actionResizeWindow);
+    if (!tabbedWindows) { // a tab cannot be minimized, maximized or resized
+        cm->addAction(actionMinimizeWindow);
+        cm->addAction(actionMaximizeWindow);
+        cm->addAction(actionResizeWindow);
+    }
     cm->addSeparator();
-    cm->addAction(tr("&Properties..."), this, SLOT(windowProperties()));
+    // of this window, not of the line that is chosen in the explorer
+    cm->addAction(tr("&Properties..."), this,
+                  [this, w = QPointer<MyWidget>(widget)]() { windowProperties(w); });
 
     int n;
     if (widget->inherits("Table")) {
@@ -13537,19 +16397,9 @@ QMenu *ApplicationWindow::showWindowMenuImpl(MyWidget *widget)
         QString formula = sp->formula();
         if (!formula.isEmpty()) {
             cm->addSeparator();
-            if (formula.contains("_")) {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
-                QStringList tl = formula.split("_", Qt::SkipEmptyParts);
-#else
-                QStringList tl = formula.split("_", QString::SkipEmptyParts);
-#endif
-
-                depend_menu->addAction(tl[0], this, SLOT(setActiveWindowFromAction()));
-
-                depend_menu->setTitle(tr("D&epends on"));
-                cm->addMenu(depend_menu);
-            } else if (m) {
-                depend_menu->addAction(m->name(), this, SLOT(setActiveWindowFromAction()));
+            MyWidget *source = m ? static_cast<MyWidget *>(m) : sp->getTable();
+            if (source) {
+                depend_menu->addAction(source->name(), this, SLOT(setActiveWindowFromAction()));
                 depend_menu->setTitle(tr("D&epends on"));
                 cm->addMenu(depend_menu);
             }
@@ -13621,10 +16471,10 @@ bool ApplicationWindow::validFor2DPlot(Table *table, int type)
 
 void ApplicationWindow::selectPlotType(int type)
 {
-    if (!d_workspace.activeSubWindow())
+    if (!currentWindow())
         return;
 
-    Table *table = qobject_cast<Table *>(d_workspace.activeSubWindow());
+    Table *table = qobject_cast<Table *>(currentWindow());
     if (table && validFor2DPlot(table, type)) {
         switch (type) {
         case Graph::Histogram:
@@ -13641,11 +16491,14 @@ void ApplicationWindow::selectPlotType(int type)
         return;
     }
 
-    MultiLayer *ml = qobject_cast<MultiLayer *>(d_workspace.activeSubWindow());
+    MultiLayer *ml = qobject_cast<MultiLayer *>(currentWindow());
     if (ml) {
         Graph *g = ml->activeGraph();
-        if (g->curves() > 0)
-            g->setCurveType(g->curves() - 1, (Graph::CurveType)type);
+        int last = g ? g->curves() - 1 : -1;
+        while (last > 0 && g->curveType(last) == Graph::ErrorBars) // they have no kind of their own
+            last--;
+        if (last >= 0)
+            g->setCurveType(last, (Graph::CurveType)type);
     }
 }
 
@@ -13717,7 +16570,20 @@ QStringList ApplicationWindow::tableWindows()
 
 QSettings &ApplicationWindow::getSettings()
 {
-#ifdef Q_OS_MAC // Mac
+#if defined(Q_OS_WIN)
+    // Portable: keep settings in scidavis.ini next to the exe (not in the registry), when the
+    // folder is writable. Runs before QApplication exists, so ask Windows for the exe path.
+    static QSettings d_settings = []() {
+        wchar_t buf[1024] = {};
+        GetModuleFileNameW(nullptr, buf, 1024);
+        QFileInfo exe(QString::fromWCharArray(buf));
+        QString ini = exe.absolutePath() + "/scidavis.ini";
+        if (QFileInfo(exe.absolutePath()).isWritable())
+            return QSettings(ini, QSettings::IniFormat);
+        return QSettings(QSettings::NativeFormat, QSettings::UserScope, "SciDAVis", "SciDAVis");
+    }();
+    return d_settings;
+#elif defined(Q_OS_MAC) // Mac
     static QSettings d_settings(QSettings::IniFormat, QSettings::UserScope, "SciDAVis", "SciDAVis");
 #else
     static QSettings d_settings(QSettings::NativeFormat, QSettings::UserScope, "SciDAVis",
@@ -13726,8 +16592,8 @@ QSettings &ApplicationWindow::getSettings()
     return d_settings;
 }
 
-// initialize singleton
-static auto &SciDavisSettingsSingleton = ApplicationWindow::getSettings();
+// NB: no early (static-init) instantiation: a QSettings created before QApplication does
+// not see the ini file contents.
 
 void ApplicationWindow::localeChanged()
 {

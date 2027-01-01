@@ -143,6 +143,9 @@
            <height>10</height>
           </size>
          </property>
+         <property name="acceptRichText">
+          <bool>false</bool>
+         </property>
         </widget>
        </item>
       </layout>

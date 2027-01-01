@@ -192,8 +192,10 @@ void MultiPeakFit::storeCustomFitResults(const vector<double> &par)
     d_results = par;
 
     if (d_profile == Lorentz) {
-        for (int j = 0; j < d_peaks && unsigned(j) < d_results.size(); j++)
+        for (int j = 0; j < d_peaks && unsigned(3 * j) < d_results.size(); j++) {
             d_results[3 * j] = M_PI_2 * d_results[3 * j];
+            scaleCovariance(3 * j, M_PI_2);
+        }
     }
 }
 
@@ -410,7 +412,7 @@ void LorentzFit::init()
 {
     setObjectName("Lorentz");
     d_explanation = tr("Lorentz");
-    d_param_explain << tr("(area)") << tr("(center)") << tr("(width)") << tr("(offset)");
+    d_param_explain = QStringList() << tr("(area)") << tr("(center)") << tr("(width)") << tr("(offset)");
 }
 
 /*****************************************************************************
@@ -424,7 +426,7 @@ GaussFit::GaussFit(ApplicationWindow *parent, Graph *g)
 {
     setObjectName("Gauss");
     d_explanation = tr("Gauss");
-    d_param_explain << tr("(area)") << tr("(center)") << tr("(width)") << tr("(offset)");
+    d_param_explain = QStringList() << tr("(area)") << tr("(center)") << tr("(width)") << tr("(offset)");
 }
 
 GaussFit::GaussFit(ApplicationWindow *parent, Graph *g, const QString &curveTitle)
@@ -446,7 +448,7 @@ void GaussFit::init()
 {
     setObjectName("Gauss");
     d_explanation = tr("Gauss");
-    d_param_explain << tr("(area)") << tr("(center)") << tr("(width)") << tr("(offset)");
+    d_param_explain = QStringList() << tr("(area)") << tr("(center)") << tr("(width)") << tr("(offset)");
 }
 
 /*****************************************************************************

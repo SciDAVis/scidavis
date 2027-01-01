@@ -1,0 +1,19 @@
+{
+  "id": "figstyle",
+  "name": "Figure style and panel labels",
+  "version": "1.2.0",
+  "scidavis": "3.6",
+  "author": "SciDAVis project",
+  "license": "GPL-2.0-or-later",
+  "module": "figstyle_plugin",
+  "description": "Applies the look of a journal figure to the active graph and labels its panels (a), (b), (c)",
+  "actions": [
+    {
+      "id": "open",
+      "menu": "graph",
+      "call": "show",
+      "text": "Figure style and panel labels...",
+      "tooltip": "Applies the look of a journal figure to the active graph and labels its panels (a), (b), (c)"
+    }
+  ]
+}

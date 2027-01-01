@@ -32,6 +32,9 @@
 #include <QApplication>
 #include <QEvent>
 #include <QLayout>
+#include <QPainter>
+#include <QRegularExpression>
+#include <QStyleOptionHeader>
 
 TableCommentsHeaderView::TableCommentsHeaderView(QWidget *parent)
     : QHeaderView(Qt::Horizontal, parent)
@@ -61,8 +64,9 @@ void TableCommentsHeaderView::setModel(QAbstractItemModel *model)
 TableDoubleHeaderView::TableDoubleHeaderView(QWidget *parent) : QHeaderView(Qt::Horizontal, parent)
 {
     setDefaultAlignment(Qt::AlignLeft | Qt::AlignTop);
-    d_slave = new TableCommentsHeaderView();
+    d_slave = new TableCommentsHeaderView(this);
     d_slave->setDefaultAlignment(Qt::AlignLeft | Qt::AlignTop);
+    d_slave->hide(); // painted directly by TableDoubleHeaderView::paintSection
     d_show_comments = true;
 }
 
@@ -96,7 +100,56 @@ void TableDoubleHeaderView::paintSection(QPainter *painter, const QRect &rect,
     QRect master_rect = rect;
     if (d_show_comments)
         master_rect = rect.adjusted(0, 0, 0, -d_slave->sizeHint().height());
-    QHeaderView::paintSection(painter, master_rect, logicalIndex);
+    // "name[X]" is drawn as the name with a coloured tag for the role (X, Y, Z, error) on the right,
+    // like the column header of Origin; the comment (long name) sits in the second line
+    static const QRegularExpression tagged(QStringLiteral("^(.*)\\[(X|Y|Z|xEr|yEr)(\\d*)\\]$"),
+                                           QRegularExpression::DotMatchesEverythingOption);
+    const QString shown = model()->headerData(logicalIndex, Qt::Horizontal, Qt::DisplayRole).toString();
+    const QRegularExpressionMatch m = tagged.match(shown);
+    if (!m.hasMatch()) {
+        QHeaderView::paintSection(painter, master_rect, logicalIndex);
+    } else {
+        const QString tag = m.captured(2) + m.captured(3);
+        QStyleOptionHeader opt;
+        initStyleOptionForIndex(&opt, logicalIndex);
+        opt.rect = master_rect;
+        opt.text = m.captured(1);
+        style()->drawControl(QStyle::CE_HeaderSection, &opt, painter, this);
+
+        QFont f = painter->font();
+        f.setBold(true);
+        const QFontMetrics fm(f);
+        const int tw = fm.horizontalAdvance(tag) + 8;
+
+        QStyleOptionHeader label = opt;
+        if (master_rect.width() > tw + 8)
+            label.rect = master_rect.adjusted(6, 0, -(tw + 2), 0); // 6: clear of the stripe
+        else
+            label.rect = master_rect.adjusted(4, 0, -2, 0);
+        style()->drawControl(QStyle::CE_HeaderLabel, &label, painter, this);
+
+        const bool dark = palette().color(QPalette::Window).lightness() < 128;
+        QColor c;
+        if (m.captured(2) == "X")
+            c = dark ? QColor(100, 170, 255) : QColor(46, 117, 204);
+        else if (m.captured(2) == "Y")
+            c = dark ? QColor(235, 115, 80) : QColor(201, 82, 48);
+        else if (m.captured(2) == "Z")
+            c = dark ? QColor(78, 196, 130) : QColor(46, 150, 90);
+        else
+            c = dark ? QColor(225, 180, 65) : QColor(176, 132, 20); // errors
+        // the role: a coloured stripe on the left edge of the column and the letter on the right
+        // (a filled box with an "X" looked like a close button)
+        painter->save();
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(c);
+        painter->drawRect(QRect(master_rect.left(), master_rect.top() + 2, 3, master_rect.height() - 4));
+        painter->setFont(f);
+        painter->setPen(c);
+        painter->drawText(QRect(master_rect.right() - tw, master_rect.top(), tw - 2, master_rect.height()),
+                          Qt::AlignRight | Qt::AlignVCenter, tag);
+        painter->restore();
+    }
     if (d_show_comments && rect.height() > QHeaderView::sizeHint().height()) {
         QRect slave_rect = rect.adjusted(0, QHeaderView::sizeHint().height(), 0, 0);
         d_slave->paintSection(painter, slave_rect, logicalIndex);

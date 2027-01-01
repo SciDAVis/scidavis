@@ -44,7 +44,7 @@ class TableView;
 class QUndoStack;
 class QMenu;
 class Column;
-class QPoint;
+#include <QPoint>
 class QAction;
 class AbstractColumn;
 class ActionManager;
@@ -96,6 +96,11 @@ public:
     friend class ::TableStatistics;
 #endif
     virtual ~Table();
+
+    //! Changes made while this is off do not go into the undo history: values that follow
+    //! from other data come back by themselves (statistics of a table).
+    void setUndoable(bool on) { d_undoable = on; }
+    QUndoStack *undoStack() const override { return d_undoable ? AbstractPart::undoStack() : nullptr; }
 
     /// set's the view attribute. Ownership not passed to this
     void setView(TableView *view);
@@ -237,8 +242,14 @@ public:
     static void initActionManager();
     static int defaultColumnWidth() { return default_column_width; }
     static void setDefaultColumnWidth(int width) { default_column_width = width; }
+    //! The text file the table was imported from and its format (JSON, see
+    //! ApplicationWindow::reloadFromFile()); empty: not imported
+    const QString &importSource() const { return d_import_source; }
+    void setImportSource(const QString &json) { d_import_source = json; }
 
 private:
+    bool d_undoable = true;
+    QString d_import_source;
     static ActionManager *action_manager;
     // TODO: the default sizes are to be controlled by the global Table settings
     static int default_column_width;

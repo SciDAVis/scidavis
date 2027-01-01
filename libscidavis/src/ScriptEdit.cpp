@@ -30,18 +30,52 @@
  *                                                                         *
  ***************************************************************************/
 #include "ScriptEdit.h"
+#include "ScriptHighlighter.h"
 #include "Note.h"
 
 #include <QAction>
+#include <QApplication>
+#include <QFontDatabase>
 #include <QMenu>
-#include <QPrintDialog>
+#include "PrinterChoice.h"
 #include <QPrinter>
 #include <QMessageBox>
 #include <QFileDialog>
 #include <QTextStream>
-#include <QTextCodec>
+#include <QStringConverter>
 #include <QTextBlock>
 #include <QKeyEvent>
+
+static QFont &editorFontStore()
+{
+    static QFont f;
+    static bool set = false;
+    if (!set) {
+        set = true;
+        f = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+        const QStringList have = QFontDatabase::families();
+        for (const char *name : { "JetBrains Mono", "Cascadia Mono", "Cascadia Code", "Consolas" })
+            if (have.contains(QLatin1String(name))) {
+                f.setFamily(QLatin1String(name));
+                break;
+            }
+        f.setPointSize(10);
+    }
+    return f;
+}
+
+QFont ScriptEdit::editorFont()
+{
+    return editorFontStore();
+}
+
+void ScriptEdit::setEditorFont(const QFont &f)
+{
+    editorFontStore() = f;
+    for (QWidget *w : QApplication::allWidgets())
+        if (auto *e = qobject_cast<ScriptEdit *>(w))
+            e->setFont(f);
+}
 
 ScriptEdit::ScriptEdit(ScriptingEnv *env, QWidget *parent, QString name)
     : QTextEdit(parent), scripted(env), d_error(false), d_changing_fmt(false)
@@ -52,13 +86,20 @@ ScriptEdit::ScriptEdit(ScriptingEnv *env, QWidget *parent, QString name)
             SLOT(insertErrorMsg(const QString &)));
     connect(myScript, SIGNAL(print(const QString &)), this, SLOT(scriptPrint(const QString &)));
 
+    d_highlighter = new ScriptHighlighter(document());
+    d_highlighter->setLanguage(scriptEnv->objectName());
+
     setLineWrapMode(NoWrap);
     setAcceptRichText(false);
-    setFontFamily("Monospace");
+    setFont(editorFont());
+    document()->setDocumentMargin(8); // the text does not touch the frame
 
-    d_fmt_default.setBackground(palette().brush(QPalette::Base));
-    d_fmt_success.setBackground(QBrush(QColor(128, 255, 128)));
-    d_fmt_failure.setBackground(QBrush(QColor(255, 128, 128)));
+    // no colour of its own: the line shows the colour of the field. (It used to copy the Base colour
+    // at this moment, a white strip when the field was made before the dark theme was applied.)
+    const bool dark = palette().color(QPalette::Base).lightness() < 128;
+    d_fmt_default.setBackground(QBrush(Qt::NoBrush));
+    d_fmt_success.setBackground(QBrush(dark ? QColor(36, 92, 48) : QColor(128, 255, 128)));
+    d_fmt_failure.setBackground(QBrush(dark ? QColor(120, 42, 42) : QColor(255, 128, 128)));
 
     printCursor = textCursor();
 
@@ -73,6 +114,18 @@ ScriptEdit::ScriptEdit(ScriptingEnv *env, QWidget *parent, QString name)
     actionEval = new QAction(tr("&Evaluate Expression"), this);
     actionEval->setShortcut(tr("Ctrl+Return"));
     connect(actionEval, SIGNAL(triggered()), this, SLOT(evaluate()));
+
+    actionRunCell = new QAction(tr("Run &Cell"), this);
+    actionRunCell->setShortcut(tr("Alt+Return"));
+    connect(actionRunCell, SIGNAL(triggered()), this, SLOT(executeCell()));
+
+    actionRunCellAdvance = new QAction(tr("Run Cell and &Advance"), this);
+    actionRunCellAdvance->setShortcut(tr("Shift+Return"));
+    connect(actionRunCellAdvance, SIGNAL(triggered()), this, SLOT(executeCellAndAdvance()));
+
+    actionToIPython = new QAction(tr("Send to &IPython Console"), this);
+    actionToIPython->setShortcut(tr("Ctrl+Alt+Return"));
+    connect(actionToIPython, SIGNAL(triggered()), this, SLOT(sendToIPython()));
 
     actionPrint = new QAction(tr("&Print"), this);
     connect(actionPrint, SIGNAL(triggered()), this, SLOT(print()));
@@ -95,7 +148,8 @@ void ScriptEdit::customEvent(QEvent *e)
 {
     if (e->type() == SCRIPTING_CHANGE_EVENT) {
         scriptingChangeEvent((ScriptingChangeEvent *)e);
-        myScript->deleteLater();
+        d_highlighter->setLanguage(scriptEnv->objectName());
+        myScript->release();
         myScript = scriptEnv->newScript("", this, objectName());
         connect(myScript, SIGNAL(error(const QString &, const QString &, int)), this,
                 SLOT(insertErrorMsg(const QString &)));
@@ -105,6 +159,19 @@ void ScriptEdit::customEvent(QEvent *e)
 
 void ScriptEdit::keyPressEvent(QKeyEvent *e)
 {
+    if (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) {
+        const Qt::KeyboardModifiers m = e->modifiers() & ~Qt::KeypadModifier;
+        if (m == Qt::ShiftModifier) {
+            executeCellAndAdvance();
+            return;
+        } else if (m == Qt::AltModifier) {
+            executeCell();
+            return;
+        } else if (m == (Qt::ControlModifier | Qt::AltModifier)) {
+            sendToIPython();
+            return;
+        }
+    }
     QTextEdit::keyPressEvent(e);
     if (e->key() == Qt::Key_Return)
         updateIndentation();
@@ -123,6 +190,11 @@ void ScriptEdit::contextMenuEvent(QContextMenuEvent *e)
     menu->addAction(actionExecute);
     menu->addAction(actionExecuteAll);
     menu->addAction(actionEval);
+    menu->addSeparator();
+    menu->addAction(actionRunCell);
+    menu->addAction(actionRunCellAdvance);
+    menu->addAction(actionToIPython);
+    menu->addSeparator();
 
     if (parent()->inherits("Note")) {
         Note *sp = (Note *)parent();
@@ -133,6 +205,7 @@ void ScriptEdit::contextMenuEvent(QContextMenuEvent *e)
         menu->addAction(actionAutoexec);
     }
 
+    qDeleteAll(functionsMenu->findChildren<QMenu *>(Qt::FindDirectChildrenOnly)); // clear() keeps them
     functionsMenu->clear();
     functionsMenu->setTearOffEnabled(true);
     QStringList flist = scriptEnv->mathFunctions();
@@ -180,13 +253,37 @@ void ScriptEdit::insertErrorMsg(const QString &message)
 
 void ScriptEdit::scriptPrint(const QString &text)
 {
-    printCursor.insertText(text);
+    if (!d_cell_run) {
+        printCursor.insertText(text);
+        return;
+    }
+    // output of a cell becomes comment lines, so that running the cell again is harmless
+    const QStringList parts = text.split('\n');
+    for (int i = 0; i < parts.size(); ++i) {
+        if (!parts[i].isEmpty()) {
+            if (d_line_start)
+                printCursor.insertText("#> ");
+            printCursor.insertText(parts[i]);
+            d_line_start = false;
+        }
+        if (i < parts.size() - 1) {
+            printCursor.insertText("\n");
+            d_line_start = true;
+        }
+    }
 }
 
 void ScriptEdit::insertFunction(const QString &fname)
 {
     QTextCursor cursor = textCursor();
     QString markedText = cursor.selectedText();
+    if (fname.contains('?')) { // the condition is not a function
+        const int start = cursor.selectionStart();
+        cursor.insertText("(" + markedText + ")?():()");
+        cursor.setPosition(start + 1 + (markedText.isEmpty() ? 0 : markedText.size() + 3));
+        setTextCursor(cursor);
+        return;
+    }
     cursor.insertText(fname + "(" + markedText + ")");
     if (markedText.isEmpty()) {
         // if no text is selected, place cursor inside the ()
@@ -219,18 +316,27 @@ void ScriptEdit::handleContentsChange(int position, int, int)
         return; // otherwise we overwrite our own changes
     QTextCursor cursor = textCursor();
     cursor.setPosition(position);
+    if (cursor.blockFormat().background().style() == Qt::NoBrush)
+        return; // nothing to clean, and no step for Undo that does nothing
     cursor.mergeBlockFormat(d_fmt_default);
 }
 
 void ScriptEdit::execute()
 {
-    QString fname = "<%1:%2>";
-    fname = fname.arg(objectName());
     QTextCursor codeCursor = textCursor();
     if (codeCursor.selectedText().isEmpty()) {
         codeCursor.movePosition(QTextCursor::StartOfLine, QTextCursor::MoveAnchor);
         codeCursor.movePosition(QTextCursor::EndOfLine, QTextCursor::KeepAnchor);
     }
+    runCursor(codeCursor);
+}
+
+void ScriptEdit::runCursor(QTextCursor codeCursor, bool cell)
+{
+    d_cell_run = cell;
+    d_line_start = true;
+    QString fname = "<%1:%2>";
+    fname = fname.arg(objectName());
     fname = fname.arg(lineNumber(codeCursor.selectionStart()));
 
     myScript->setName(fname);
@@ -239,6 +345,7 @@ void ScriptEdit::execute()
     printCursor.movePosition(QTextCursor::EndOfLine, QTextCursor::MoveAnchor);
     printCursor.insertText("\n");
     myScript->exec();
+    d_cell_run = false;
     d_changing_fmt = true;
     if (d_error)
         codeCursor.mergeBlockFormat(d_fmt_failure);
@@ -246,6 +353,90 @@ void ScriptEdit::execute()
         codeCursor.mergeBlockFormat(d_fmt_success);
     d_changing_fmt = false;
     d_error = false;
+}
+
+void ScriptEdit::clearCellOutput(QTextCursor cell)
+{
+    // walk the blocks backwards so that removing one does not shift the others
+    const int first = document()->findBlock(cell.selectionStart()).blockNumber();
+    const int last = document()->findBlock(cell.selectionEnd()).blockNumber();
+    QTextCursor edit(document());
+    edit.beginEditBlock();
+    for (int n = last; n >= first; --n) {
+        QTextBlock b = document()->findBlockByNumber(n);
+        if (b.text().startsWith("#>")) {
+            QTextCursor r(b);
+            r.select(QTextCursor::BlockUnderCursor);
+            if (b.blockNumber() == 0) // no previous line break to take along
+                r.select(QTextCursor::LineUnderCursor);
+            r.removeSelectedText();
+        }
+    }
+    edit.endEditBlock();
+}
+
+QTextCursor ScriptEdit::cellCursor(const QTextCursor &at, int *next) const
+{
+    QTextBlock first = at.block();
+    // the first line of the cell: the line after the nearest marker at or above the cursor
+    while (first.isValid() && !ScriptHighlighter::isCellMarker(first.text()))
+        first = first.previous();
+    first = first.isValid() ? first.next() : document()->begin();
+    // the line after the last one: the next marker below
+    QTextBlock end = first;
+    while (end.isValid() && !ScriptHighlighter::isCellMarker(end.text()))
+        end = end.next();
+    if (next)
+        *next = end.isValid() ? end.blockNumber() : -1;
+    QTextBlock last = end.isValid() ? end.previous() : document()->lastBlock();
+    QTextCursor c(document());
+    if (!first.isValid() || last.blockNumber() < first.blockNumber()) {
+        c.setPosition(first.isValid() ? first.position() : document()->characterCount() - 1);
+        return c; // an empty cell
+    }
+    c.setPosition(first.position());
+    c.setPosition(last.position() + last.length() - 1, QTextCursor::KeepAnchor);
+    return c;
+}
+
+void ScriptEdit::executeCell()
+{
+    QTextCursor c = cellCursor(textCursor());
+    clearCellOutput(c);
+    c = cellCursor(textCursor());
+    if (c.selectedText().trimmed().isEmpty())
+        return;
+    runCursor(c, true);
+}
+
+void ScriptEdit::executeCellAndAdvance()
+{
+    clearCellOutput(cellCursor(textCursor()));
+    int next = -1;
+    QTextCursor c = cellCursor(textCursor(), &next);
+    // a cursor on the next marker follows the text that the run inserts above it
+    QTextCursor marker(document());
+    if (next >= 0)
+        marker = QTextCursor(document()->findBlockByNumber(next));
+    if (!c.selectedText().trimmed().isEmpty())
+        runCursor(c, true);
+    if (next >= 0) {
+        QTextBlock b = marker.block();
+        if (b.next().isValid())
+            b = b.next();
+        setTextCursor(QTextCursor(b));
+        ensureCursorVisible();
+    }
+}
+
+void ScriptEdit::sendToIPython()
+{
+    QString code = textCursor().selectedText();
+    if (code.trimmed().isEmpty())
+        code = cellCursor(textCursor()).selectedText();
+    code.replace(QChar::ParagraphSeparator, "\n");
+    if (!code.trimmed().isEmpty())
+        emit ipythonRequested(code);
 }
 
 bool ScriptEdit::executeAll()
@@ -256,7 +447,9 @@ bool ScriptEdit::executeAll()
     myScript->setCode(toPlainText());
     printCursor.movePosition(QTextCursor::End, QTextCursor::MoveAnchor);
     printCursor.insertText("\n");
-    return myScript->exec();
+    const bool ok = myScript->exec();
+    d_error = false; // or the next line that is right would be red
+    return ok;
 }
 
 void ScriptEdit::evaluate()
@@ -314,9 +507,7 @@ void ScriptEdit::print()
     QTextDocument *doc = document();
     QPrinter printer;
     printer.setColorMode(QPrinter::GrayScale);
-    QPrintDialog printDialog(&printer);
-    // TODO: Write a dialog to use more features of Qt4's QPrinter class
-    if (printDialog.exec() == QDialog::Accepted)
+    if (choosePrinter(printer, this))
         doc->print(&printer);
 }
 
@@ -340,9 +531,12 @@ QString ScriptEdit::importASCII(const QString &filename)
         return QString();
     }
     QTextStream s(&file);
-    s.setCodec(QTextCodec::codecForName("UTF-8"));
-    while (!s.atEnd())
-        insertPlainText(s.readLine() + "\n");
+    s.setEncoding(QStringConverter::Utf8);
+    QString text = s.readAll(); // in one step, for Undo
+    text.replace("\r\n", "\n");
+    if (!text.isEmpty() && !text.endsWith('\n'))
+        text += '\n';
+    insertPlainText(text);
     file.close();
     return f;
 }
@@ -381,11 +575,23 @@ QString ScriptEdit::exportASCII(const QString &filename)
         }
 
         QTextStream t(&f);
-        t.setCodec(QTextCodec::codecForName("UTF-8"));
+        t.setEncoding(QStringConverter::Utf8);
         t << toPlainText();
         f.close();
     }
     return fn;
+}
+
+void ScriptEdit::changeEvent(QEvent *e)
+{
+    QTextEdit::changeEvent(e);
+    if (e->type() == QEvent::PaletteChange || e->type() == QEvent::ApplicationPaletteChange) {
+        const bool dark = palette().color(QPalette::Base).lightness() < 128;
+        d_fmt_success.setBackground(QBrush(dark ? QColor(36, 92, 48) : QColor(128, 255, 128)));
+        d_fmt_failure.setBackground(QBrush(dark ? QColor(120, 42, 42) : QColor(255, 128, 128)));
+        if (d_highlighter)
+            d_highlighter->refreshTheme();
+    }
 }
 
 void ScriptEdit::updateIndentation()
@@ -394,7 +600,7 @@ void ScriptEdit::updateIndentation()
     QTextBlock para = cursor.block();
     QString prev = para.previous().text();
     int i;
-    for (i = 0; prev[i].isSpace(); i++)
+    for (i = 0; i < prev.size() && prev[i].isSpace(); i++)
         ;
     QString indent = prev.mid(0, i);
     cursor.movePosition(QTextCursor::StartOfLine, QTextCursor::MoveAnchor);

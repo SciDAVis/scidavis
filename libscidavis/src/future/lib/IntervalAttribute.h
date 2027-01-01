@@ -154,15 +154,18 @@ public:
         for (int c = 0; c < intervals_copy.size(); c++) {
             i = intervals_copy.at(c);
             T value = values_copy.at(c);
+            bool merged = false;
             for (int cc = 0; cc < d_intervals.size(); cc++) {
                 if (d_intervals.at(cc).touches(i) && d_values.at(cc) == value) {
                     d_intervals.replace(cc, Interval<int>::merge(d_intervals.at(cc), i));
-                    return;
+                    merged = true;
+                    break;
                 }
             }
-            // if it could not be merged, just append it
-            d_intervals.append(i);
-            d_values.append(value);
+            if (!merged) {
+                d_intervals.append(i);
+                d_values.append(value);
+            }
         }
     }
 
@@ -264,13 +267,10 @@ public:
                 d_intervals[c].translate(-count);
         }
         // third: merge as many intervals as possible
-        for (c = d_intervals.size() - 1; c >= 0; c--) {
-            Interval<int> iv = d_intervals.takeAt(c);
-            int size_before = d_intervals.size();
+        QList<Interval<int>> intervals_copy = d_intervals;
+        d_intervals.clear();
+        for (const Interval<int> &iv : intervals_copy)
             Interval<int>::mergeIntervalIntoList(&d_intervals, iv);
-            if (size_before == d_intervals.size()) // merge successful
-                c--;
-        }
     }
 
     QList<Interval<int>> intervals() const { return d_intervals; }

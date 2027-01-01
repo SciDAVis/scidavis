@@ -182,6 +182,8 @@ void LayerDialog::enableLayoutOptions(bool ok)
 void LayerDialog::setMultiLayer(MultiLayer *g)
 {
     multi_layer = g;
+    // the dialog has nothing to work with once the graph window is deleted
+    connect(g, &QObject::destroyed, this, &QWidget::close);
 
     layersBox->setValue(g->layers());
     boxX->setValue(g->getCols());

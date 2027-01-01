@@ -149,23 +149,26 @@ void LineProfileTool::calculateLineProfile(const QPoint &start, const QPoint &en
 
 int LineProfileTool::averageImagePixel(const QImage &image, int px, int py, bool moreHorizontal)
 {
-    QRgb pixel;
-    int sum = 0, start, i;
+    int sum = 0, n = 0, start, i;
     int middle = int(0.5 * (d_average_pixels - 1));
     if (moreHorizontal) {
         start = py - middle;
         for (i = 0; i < d_average_pixels; i++) {
-            pixel = image.pixel(px, start + i);
-            sum += qGray(pixel);
+            if (!image.valid(px, start + i)) // the edge of the image
+                continue;
+            sum += qGray(image.pixel(px, start + i));
+            n++;
         }
     } else {
         start = px - middle;
         for (i = 0; i < d_average_pixels; i++) {
-            pixel = image.pixel(start + i, py);
-            sum += qGray(pixel);
+            if (!image.valid(start + i, py))
+                continue;
+            sum += qGray(image.pixel(start + i, py));
+            n++;
         }
     }
-    return sum / d_average_pixels;
+    return n ? sum / n : 0;
 }
 
 void LineProfileTool::addLineMarker(const QPoint &start, const QPoint &end)

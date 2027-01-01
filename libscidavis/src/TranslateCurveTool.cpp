@@ -45,12 +45,14 @@ using namespace std;
 
 TranslateCurveTool::TranslateCurveTool(Graph *graph, ApplicationWindow *app, Direction dir,
                                        const QObject *status_target, const char *status_slot)
-    : PlotToolInterface(graph), d_dir(dir), d_app(app)
+    : PlotToolInterface(graph),
+      d_dir(dir),
+      d_sub_tool(nullptr),
+      d_selected_curve(nullptr),
+      d_app(app)
 {
     if (status_target)
         connect(this, SIGNAL(statusText(const QString &)), status_target, status_slot);
-    // d_graph->plotWidget()->canvas()->setCursor(QCursor(QPixmap(vizor_xpm), -1, -1));
-    // emit statusText(tr("Double-click on plot to select a data point!"));
 
     // Phase 1: select curve point
     d_sub_tool = new DataPickerTool(d_graph, app, DataPickerTool::Display, this,
@@ -59,23 +61,37 @@ TranslateCurveTool::TranslateCurveTool(Graph *graph, ApplicationWindow *app, Dir
             SLOT(selectCurvePoint(QwtPlotCurve *, int)));
 }
 
+TranslateCurveTool::~TranslateCurveTool()
+{
+    delete d_sub_tool;
+    d_sub_tool = nullptr;
+}
+
 void TranslateCurveTool::selectCurvePoint(QwtPlotCurve *curve, int point_index)
 {
     d_selected_curve = curve;
-    d_curve_point = QwtDoublePoint(curve->x(point_index), curve->y(point_index));
-    delete d_sub_tool;
+    d_curve_point = QPointF(curveX(curve, point_index), curveY(curve, point_index));
+    if (auto *qobj = dynamic_cast<QObject *>(d_sub_tool))
+        qobj->deleteLater();
+    else
+        delete d_sub_tool;
+    d_sub_tool = nullptr;
 
     // Phase 2: select destination
     d_sub_tool = new ScreenPickerTool(d_graph, this, SIGNAL(statusText(const QString &)));
-    connect((ScreenPickerTool *)d_sub_tool, SIGNAL(selected(const QwtDoublePoint &)), this,
-            SLOT(selectDestination(const QwtDoublePoint &)));
+    connect((ScreenPickerTool *)d_sub_tool, SIGNAL(selected(const QPointF &)), this,
+            SLOT(selectDestination(const QPointF &)));
     emit statusText(tr("Curve selected! Move cursor and click to choose a point and "
                        "double-click/press 'Enter' to finish!"));
 }
 
-void TranslateCurveTool::selectDestination(const QwtDoublePoint &point)
+void TranslateCurveTool::selectDestination(const QPointF &point)
 {
-    delete d_sub_tool;
+    if (auto *qobj = dynamic_cast<QObject *>(d_sub_tool))
+        qobj->deleteLater();
+    else
+        delete d_sub_tool;
+    d_sub_tool = nullptr;
     if (!d_selected_curve)
         return;
 
@@ -128,13 +144,14 @@ void TranslateCurveTool::selectDestination(const QwtDoublePoint &point)
             return;
         }
 
-        int row_start = c->tableRow(0);
-        int row_end = row_start + c->dataSize();
-        for (int i = row_start; i < row_end; i++) {
-            if (!tab->column(col)->isInvalid(i))
+        const int n = int(c->dataSize());
+        for (int idx = 0; idx < n; idx++) {
+            const int row = c->tableRow(idx);
+            if (row >= 0 && !tab->column(col)->isInvalid(row))
                 tab->column(col)->setValueAt(
-                        i,
-                        (d_dir == Horizontal ? d_selected_curve->x(i) : d_selected_curve->y(i))
+                        row,
+                        (d_dir == Horizontal ? curveX(d_selected_curve, idx)
+                                             : curveY(d_selected_curve, idx))
                                 + d);
         }
         d_app->updateCurves(tab, col_name);

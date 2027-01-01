@@ -39,7 +39,7 @@
 #include <qwt_painter.h>
 #include <qwt_plot_layout.h>
 #include <qwt_plot_canvas.h>
-#include <qwt_layout_metrics.h>
+
 #include <qwt_symbol.h>
 
 Legend::Legend(Plot *plot) : d_plot(plot), d_frame(0), d_angle(0)
@@ -49,7 +49,7 @@ Legend::Legend(Plot *plot) : d_plot(plot), d_frame(0), d_angle(0)
     d_text->setRenderFlags(Qt::AlignTop | Qt::AlignLeft);
     d_text->setBackgroundBrush(QBrush(Qt::NoBrush));
     d_text->setColor(Qt::black);
-    d_text->setBackgroundPen(QPen(Qt::NoPen));
+    d_text->setBorderPen(QPen(Qt::NoPen));
     d_text->setPaintAttribute(QwtText::PaintBackground);
 
     hspace = 30;
@@ -60,20 +60,17 @@ Legend::Legend(Plot *plot) : d_plot(plot), d_frame(0), d_angle(0)
 }
 
 void Legend::draw(QPainter *p, const QwtScaleMap &xMap, const QwtScaleMap &yMap,
-                  const QRect &) const
+                  const QRectF &) const
 {
     const int x = xMap.transform(xValue());
     const int y = yMap.transform(yValue());
 
-    QwtPainter::setMetricsMap(plot(), p->device());
-    const QwtMetricsMap map = QwtPainter::metricsMap();
-
     const int symbolLineLength = symbolsMaxLineLength();
 
     int width, height;
-    QwtArray<long> heights = itemsHeight(map.deviceToLayoutY(y), symbolLineLength, width, height);
+    QVector<long> heights = itemsHeight(y, symbolLineLength, width, height);
 
-    QRect rs = QRect(map.deviceToLayout(QPoint(x, y)), QSize(width, height));
+    QRect rs = QRect(QPoint(x, y), QSize(width, height));
 
     drawFrame(p, d_frame, rs);
     drawSymbols(p, rs, heights, symbolLineLength);
@@ -115,7 +112,7 @@ QRect Legend::rect() const
     return QRect(QPoint(x, y), QSize(width - 1, height - 1));
 }
 
-QwtDoubleRect Legend::boundingRect() const
+QRectF Legend::boundingRect() const
 {
     QRect bounding_rect = rect();
     const QwtScaleMap &x_map = d_plot->canvasMap(xAxis());
@@ -126,7 +123,7 @@ QwtDoubleRect Legend::boundingRect() const
     double top = y_map.invTransform(bounding_rect.top());
     double bottom = y_map.invTransform(bounding_rect.bottom());
 
-    return QwtDoubleRect(left, top, qAbs(right - left), qAbs(bottom - top));
+    return QRectF(left, top, qAbs(right - left), qAbs(bottom - top));
 }
 
 void Legend::setTextColor(const QColor &c)
@@ -156,12 +153,12 @@ void Legend::updateOrigin()
     const QwtScaleMap &xMap = d_plot->canvasMap(xAxis());
     const QwtScaleMap &yMap = d_plot->canvasMap(yAxis());
 
-    const QwtScaleDiv *xScDiv = d_plot->axisScaleDiv(xAxis());
+    const QwtScaleDiv *xScDiv = &d_plot->axisScaleDiv(xAxis());
     double xVal = xMap.invTransform(d_pos.x());
     if (!xScDiv->contains(xVal))
         return;
 
-    const QwtScaleDiv *yScDiv = d_plot->axisScaleDiv(yAxis());
+    const QwtScaleDiv *yScDiv = &d_plot->axisScaleDiv(yAxis());
     double yVal = yMap.invTransform(d_pos.y());
     if (!yScDiv->contains(yVal))
         return;
@@ -252,7 +249,7 @@ void Legend::drawVector(QPainter *p, int x, int y, int l, int curveIndex) const
     p->restore();
 }
 
-void Legend::drawSymbols(QPainter *p, const QRect &rect, QwtArray<long> height,
+void Legend::drawSymbols(QPainter *p, const QRect &rect, QVector<long> height,
                          int symbolLineLength) const
 {
     Graph *g = (Graph *)d_plot->parent();
@@ -261,11 +258,7 @@ void Legend::drawSymbols(QPainter *p, const QRect &rect, QwtArray<long> height,
     int l = symbolLineLength + 2 * left_margin;
 
     QString text = d_text->text().trimmed();
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
     QStringList titles = text.split("\n", Qt::KeepEmptyParts);
-#else
-    QStringList titles = text.split("\n", QString::KeepEmptyParts);
-#endif
 
     for (int i = 0; i < (int)titles.count(); i++) {
         if (titles[i].contains("\\c{") || titles[i].contains("\\l(")) {
@@ -289,13 +282,13 @@ void Legend::drawSymbols(QPainter *p, const QRect &rect, QwtArray<long> height,
             else {
                 const QwtPlotCurve *curve = g->curve(cv);
                 if (curve && curve->rtti() != QwtPlotItem::Rtti_PlotSpectrogram) {
-                    QwtSymbol symb = curve->symbol();
+                    Symbol symb = curveSymbol(curve);
                     const QBrush br = curve->brush();
                     QPen pen = curve->pen();
 
                     p->save();
 
-                    if (curve->style() != 0) {
+                    if (curve->style() != QwtPlotCurve::NoCurve) {
                         p->setPen(pen);
                         if (br.style() != Qt::NoBrush || g->curveType(cv) == Graph::Box) {
                             QRect lr = QRect(w, height[i] - 4, l, 10);
@@ -310,7 +303,7 @@ void Legend::drawSymbols(QPainter *p, const QRect &rect, QwtArray<long> height,
                     else if (symb_size < 3)
                         symb_size = 3;
                     symb.setSize(symb_size);
-                    symb.draw(p, w + l / 2, height[i]);
+                    symb.drawSymbol(p, QPointF(w + l / 2, height[i]));
                     p->restore();
                 }
             }
@@ -340,17 +333,13 @@ void Legend::drawSymbols(QPainter *p, const QRect &rect, QwtArray<long> height,
     }
 }
 
-void Legend::drawLegends(QPainter *p, const QRect &rect, QwtArray<long> height,
+void Legend::drawLegends(QPainter *p, const QRect &rect, QVector<long> height,
                          int symbolLineLength) const
 {
     int w = rect.x() + left_margin;
 
     QString text = d_text->text().trimmed();
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
     QStringList titles = text.split("\n", Qt::KeepEmptyParts);
-#else
-    QStringList titles = text.split("\n", QString::KeepEmptyParts);
-#endif
 
     for (int i = 0; i < (int)titles.count(); i++) {
         QString str = titles[i];
@@ -362,23 +351,16 @@ void Legend::drawLegends(QPainter *p, const QRect &rect, QwtArray<long> height,
         aux.setFont(d_text->font());
         aux.setColor(d_text->color());
 
-        QSize size = aux.textSize();
+        QSize size = aux.textSize().toSize();
         // bug in Qwt; workaround in QwtText::textSize() only works for short texts.
         // Thus, we work around the workaround.
-        const QwtMetricsMap map = QwtPainter::metricsMap();
-        if (!map.isIdentity()) {
-            int screen_width = map.layoutToScreenX(size.width());
-            screen_width -= 3;
-            screen_width *= 1.1;
-            size = QSize(map.screenToLayoutX(screen_width), size.height());
-        }
 
         QRect tr = QRect(QPoint(x, height[i] - size.height() / 2), size);
         aux.draw(p, tr);
     }
 }
 
-QwtArray<long> Legend::itemsHeight(int y, int symbolLineLength, int &width, int &height) const
+QVector<long> Legend::itemsHeight(int y, int symbolLineLength, int &width, int &height) const
 {
     int maxL = 0;
 
@@ -386,13 +368,9 @@ QwtArray<long> Legend::itemsHeight(int y, int symbolLineLength, int &width, int 
     height = 0;
 
     QString text = d_text->text().trimmed();
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
     QStringList titles = text.split("\n", Qt::KeepEmptyParts);
-#else
-    QStringList titles = text.split("\n", QString::KeepEmptyParts);
-#endif
     int n = (int)titles.count();
-    QwtArray<long> heights(n);
+    QVector<long> heights(n);
 
     int h = top_margin;
 
@@ -403,16 +381,9 @@ QwtArray<long> Legend::itemsHeight(int y, int symbolLineLength, int &width, int 
             textL = symbolLineLength + hspace;
 
         QwtText aux(parse(str));
-        QSize size = aux.textSize(d_text->font());
+        QSize size = aux.textSize(d_text->font()).toSize();
         // bug in Qwt; workaround in QwtText::textSize() only works for short texts.
         // Thus, we work around the workaround.
-        const QwtMetricsMap map = QwtPainter::metricsMap();
-        if (!map.isIdentity()) {
-            int screen_width = map.layoutToScreenX(size.width());
-            screen_width -= 3;
-            screen_width *= 1.1;
-            size = QSize(map.screenToLayoutX(screen_width), size.height());
-        }
         textL += size.width();
         if (textL > maxL)
             maxL = textL;
@@ -436,13 +407,9 @@ int Legend::symbolsMaxLineLength() const
 
     int maxL = 0;
     QString text = d_text->text().trimmed();
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
     QStringList titles = text.split("\n", Qt::KeepEmptyParts);
-#else
-    QStringList titles = text.split("\n", QString::KeepEmptyParts);
-#endif
     for (int i = 0; i < (int)titles.count(); i++) {
-        if (titles[i].contains("\\c{") && (int)cvs.size() > 0) {
+        if ((titles[i].contains("\\c{") || titles[i].contains("\\l(")) && (int)cvs.size() > 0) {
             QString aux;
             if (titles[i].contains("\\c{")) { // SciDAVis symbol specification
                 int pos = titles[i].indexOf("{", 0);
@@ -460,12 +427,12 @@ int Legend::symbolsMaxLineLength() const
 
             const QwtPlotCurve *c = (QwtPlotCurve *)d_plot->curve(cvs[cv]);
             if (c && c->rtti() != QwtPlotItem::Rtti_PlotSpectrogram) {
-                int l = c->symbol().size().width();
+                int l = curveSymbol(c).size().width();
                 if (l < 3)
                     l = 3;
                 else if (l > 15)
                     l = 15;
-                if (l > maxL && c->symbol().style() != QwtSymbol::NoSymbol)
+                if (l > maxL && curveSymbol(c).style() != QwtSymbol::NoSymbol)
                     maxL = l;
             }
         }

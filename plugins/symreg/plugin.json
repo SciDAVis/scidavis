@@ -1,0 +1,19 @@
+{
+  "id": "symreg",
+  "name": "Symbolic regression",
+  "version": "1.0.0",
+  "scidavis": "3.5",
+  "author": "SciDAVis project",
+  "license": "GPL-2.0-or-later",
+  "module": "symreg",
+  "description": "Physics-informed symbolic regression: finds analytical formulas for the data, with dimensional analysis, covariance matrices and physical priors. A native C++/GSL accelerator is used when its DLL is present.",
+  "actions": [
+    {
+      "id": "open",
+      "menu": "analysis",
+      "call": "dialog.open_dialog",
+      "text": "S&ymbolic regression (physics-informed)...",
+      "tooltip": "Discover analytical formulas with dimensional analysis, covariance matrices, and physical priors"
+    }
+  ]
+}

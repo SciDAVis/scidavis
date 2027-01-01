@@ -46,6 +46,8 @@ protected:
     void addResultCurve();
     //! Performes the convolution of the two data sets and stores the result in the signal data set
     void convlv(double *sig, int n, double *dres, int m, int sign);
+    //! Deconvolution: largest amplification of the noise, max|R| / min|R| of the response spectrum
+    double d_noise_gain = 0.0;
 
 private:
     virtual void output();

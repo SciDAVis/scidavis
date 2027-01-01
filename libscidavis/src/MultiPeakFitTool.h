@@ -72,6 +72,7 @@ private:
     DataPickerTool *d_picker_tool;
     MultiPeakFit *d_fit;
     QwtPlotCurve *d_curve;
+    QList<int> d_peak_markers;
 };
 
 #endif // ifndef MULTI_PEAK_FIT_TOOL

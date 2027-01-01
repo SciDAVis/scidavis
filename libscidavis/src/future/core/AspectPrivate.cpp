@@ -28,7 +28,8 @@
  ***************************************************************************/
 #include "AbstractAspect.h"
 #include "AspectPrivate.h"
-#include <QRegExp>
+#include <QRegularExpression>
+#include "RegexUtil.h"
 #include <QStringList>
 #include <stdexcept>
 using namespace std;
@@ -169,11 +170,13 @@ int AbstractAspect::Private::indexOfMatchingBrace(const QString &str, int start)
 QString AbstractAspect::Private::caption() const
 {
     QString result = d_caption_spec;
-    QRegExp magic("%(.)");
-    for (int pos = magic.indexIn(result, 0); pos >= 0; pos = magic.indexIn(result, pos)) {
+    QRegularExpression magic("%(.)");
+    QRegularExpressionMatch magicMatch;
+    for (int pos = reIndexIn(magic, result, magicMatch, 0); pos >= 0;
+         pos = reIndexIn(magic, result, magicMatch, pos)) {
         QString replacement;
         int length;
-        switch (magic.cap(1).at(0).toLatin1()) {
+        switch (magicMatch.captured(1).at(0).toLatin1()) {
         case '%':
             replacement = "%";
             length = 2;

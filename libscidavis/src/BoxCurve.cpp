@@ -69,28 +69,30 @@ void BoxCurve::copy(const BoxCurve *b)
     b_width = b->b_width;
 }
 
-void BoxCurve::draw(QPainter *painter, const QwtScaleMap &xMap, const QwtScaleMap &yMap, int from,
-                    int to) const
+void BoxCurve::drawSeries(QPainter *painter, const QwtScaleMap &xMap, const QwtScaleMap &yMap, const QRectF &canvasRect, int from, int to) const
 {
+    if (to < 0)
+        to = int(dataSize()) - 1;
     if (!painter || dataSize() <= 0)
         return;
 
-    int size = dataSize();
-    if (to < 0)
+    int size = int(dataSize());
+    if (to < 0 || to >= size)
         to = size - 1;
+    if (from < 0)
+        from = 0;
 
     painter->save();
     painter->setPen(QwtPlotCurve::pen());
 
-    double *dat = new double[size];
-    for (int i = from; i <= to; i++)
+    std::vector<double> dat(size);
+    for (int i = 0; i < size; i++)
         dat[i] = y(i);
 
-    drawBox(painter, xMap, yMap, dat, size);
-    drawSymbols(painter, xMap, yMap, dat, size);
+    drawBox(painter, xMap, yMap, dat.data(), size);
+    drawSymbols(painter, xMap, yMap, dat.data(), size);
 
     painter->restore();
-    delete[] dat;
 }
 
 void BoxCurve::drawBox(QPainter *painter, const QwtScaleMap &xMap, const QwtScaleMap &yMap,
@@ -155,8 +157,8 @@ void BoxCurve::drawBox(QPainter *painter, const QwtScaleMap &xMap, const QwtScal
         painter->setBrush(QwtPlotCurve::brush());
         painter->drawPolygon(pa);
     } else if (b_style == Notch) {
-        int j = (int)ceil(0.5 * (size - 1.96 * sqrt((double)size)));
-        int k = (int)ceil(0.5 * (size + 1.96 * sqrt((double)size)));
+        int j = qBound(0, (int)ceil(0.5 * (size - 1.96 * sqrt((double)size))), size - 1);
+        int k = qBound(0, (int)ceil(0.5 * (size + 1.96 * sqrt((double)size))), size - 1);
         const int lowerCI = yMap.transform(dat[j]);
         const int upperCI = yMap.transform(dat[k]);
 
@@ -218,31 +220,31 @@ void BoxCurve::drawSymbols(QPainter *painter, const QwtScaleMap &xMap, const Qwt
 {
     const int px = xMap.transform(x(0));
 
-    QwtSymbol s = this->symbol();
+    Symbol s = this->symbol();
     if (min_style != QwtSymbol::NoSymbol) {
         const int py_min = yMap.transform(y(0));
         s.setStyle(min_style);
-        s.draw(painter, px, py_min);
+        s.drawSymbol(painter, QPointF(px, py_min));
     }
     if (max_style != QwtSymbol::NoSymbol) {
         const int py_max = yMap.transform(y(size - 1));
         s.setStyle(max_style);
-        s.draw(painter, px, py_max);
+        s.drawSymbol(painter, QPointF(px, py_max));
     }
     if (p1_style != QwtSymbol::NoSymbol) {
         const int p1 = yMap.transform(gsl_stats_quantile_from_sorted_data(dat, 1, size, 0.01));
         s.setStyle(p1_style);
-        s.draw(painter, px, p1);
+        s.drawSymbol(painter, QPointF(px, p1));
     }
     if (p99_style != QwtSymbol::NoSymbol) {
         const int p99 = yMap.transform(gsl_stats_quantile_from_sorted_data(dat, 1, size, 0.99));
         s.setStyle(p99_style);
-        s.draw(painter, px, p99);
+        s.drawSymbol(painter, QPointF(px, p99));
     }
     if (mean_style != QwtSymbol::NoSymbol) {
         const int mean = yMap.transform(gsl_stats_mean(dat, 1, size));
         s.setStyle(mean_style);
-        s.draw(painter, px, mean);
+        s.drawSymbol(painter, QPointF(px, mean));
     }
 }
 
@@ -295,9 +297,9 @@ void BoxCurve::setWhiskersRange(int type, double coeff)
         w_coeff = coeff;
 }
 
-QwtDoubleRect BoxCurve::boundingRect() const
+QRectF BoxCurve::boundingRect() const
 {
-    QwtDoubleRect rect = QwtPlotCurve::boundingRect();
+    QRectF rect = QwtPlotCurve::boundingRect();
 
     double dy = 0.2 * (rect.bottom() - rect.top());
     rect.setTop(rect.top() - dy);

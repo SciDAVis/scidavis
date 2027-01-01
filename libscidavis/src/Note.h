@@ -30,15 +30,15 @@
 #define NOTE_H
 
 #include "MyWidget.h"
-#include "ScriptEdit.h"
-#include <qtextedit.h>
+#include "CodeEdit.h"
 
+class FindBar;
+class QToolBar;
+class QAction;
+class QToolButton;
 class ScriptingEnv;
 
 /*!\brief Notes window class.
- *
- * \section future_plans Future Plans
- * - Search and replace
  */
 class Note : public MyWidget
 {
@@ -55,12 +55,20 @@ public slots:
     QString saveToString(const QString &info);
     void restore(const QStringList &);
 
-    QTextEdit *textWidget() { return (QTextEdit *)te; };
+    CodeEdit *textWidget() { return te; };
     bool autoexec() const { return autoExec; }
+    //! The name of the note decides what it is: x.py a Python script, x.md Markdown
+    void setNoteName(const QString &n);
     void setAutoexec(bool);
+    //! Run the code in the Python of the IPython console, with its packages and variables
+    bool consolePython() const { return te->consoleRun(); }
+    void setConsolePython(bool);
+    //! Without the IPython console there is nothing to choose
+    void setConsoleAvailable(bool);
+    bool consoleAvailable() const { return d_console_available; }
     void modifiedNote();
 
-    // ScriptEdit methods
+    // CodeEdit methods
     QString text() { return te->toPlainText(); };
     void setText(const QString &s) { te->setText(s); };
     void print() { te->print(); };
@@ -72,9 +80,28 @@ public slots:
     void evaluate() { te->evaluate(); };
     void insert(const QString &s) { te->insertPlainText(s); }
 
+signals:
+    void chooseConsolePython();
+    void stopConsoleRuns();
+
+protected:
+    void changeEvent(QEvent *e) override;
+    bool eventFilter(QObject *o, QEvent *e) override;
+
 private:
-    ScriptEdit *te;
-    bool autoExec;
+    bool d_console_available = false;
+    void retranslateBar();
+    CodeEdit *te = nullptr;
+    FindBar *d_find_bar = nullptr;
+    QToolBar *d_run_bar = nullptr;
+    QAction *d_act_run = nullptr;
+    QAction *d_act_run_all = nullptr;
+    QAction *d_act_to_ipy = nullptr;
+    QToolButton *d_python_button = nullptr;
+    QAction *d_act_python_button = nullptr; //!< the button in the bar, to hide it
+    QAction *d_act_builtin = nullptr, *d_act_console = nullptr, *d_act_choose = nullptr;
+    QAction *d_act_stop = nullptr;
+    bool autoExec = false;
 };
 
 #endif

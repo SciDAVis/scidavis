@@ -53,6 +53,8 @@ class Table : public TableView, public scripted
 
 public:
     QPointer<future::Table> d_future_table;
+    //! Numbers with a comma that were not read from the text file of this table (see AsciiTableImportFilter)
+    QStringList d_refused_numbers;
 
   /*  enum ColType {
         Numeric = 0,
@@ -119,6 +121,7 @@ public:
     }
 
     void closeEvent(QCloseEvent *);
+    void changeEvent(QEvent *e) override;
 public slots:
     void copy(Table *m);
     int numRows();
@@ -299,6 +302,7 @@ protected slots:
     void addFunction();
     void addReference();
     void updateFunctionDoc();
+    void updateFormulaLabel();
     void handleAspectDescriptionChange(const AbstractAspect *aspect);
     void handleAspectDescriptionAboutToChange(const AbstractAspect *aspect);
 

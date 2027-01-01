@@ -9,3 +9,12 @@
 Makefile
 build/
 CMakeLists.txt.user*
+/build/
+/dist/
+/build-py/
+__pycache__/
+/build-qt6/
+/build-cov/
+/build-cov.log
+/dist-qt6/
+/build-plugins/

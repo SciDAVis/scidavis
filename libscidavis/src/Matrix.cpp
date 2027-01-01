@@ -28,7 +28,10 @@
  *   Boston, MA  02110-1301  USA                                           *
  *                                                                         *
  ***************************************************************************/
+#include "ApplicationWindow.h"
+#include "ComboSearch.h"
 #include "Matrix.h"
+#include <cmath>
 #include "future/matrix/MatrixView.h"
 #include "ScriptEdit.h"
 
@@ -43,11 +46,12 @@
 #include <QDateTime>
 #include <QApplication>
 #include <QMessageBox>
+#include "ErrorBox.h"
 #include <QVarLengthArray>
 #include <QClipboard>
 #include <QShortcut>
 #include <QPrinter>
-#include <QPrintDialog>
+#include "PrinterChoice.h"
 #include <QPainter>
 #include <QLocale>
 #include <QXmlStreamWriter>
@@ -85,7 +89,7 @@ void Matrix::init(int, int)
     d_future_matrix->setCoordinates(1.0, 10.0, 1.0, 10.0);
     dMatrix = 0;
 
-    birthdate = QLocale().toString(d_future_matrix->creationTime());
+    birthdate = ApplicationWindow::localizedDateTime(d_future_matrix->creationTime());
 
     setMinimumSize(400, 300);
     // this is not very nice but works for the moment
@@ -100,6 +104,7 @@ void Matrix::init(int, int)
 
     ui.add_cell_combobox->addItem("cell(i, j)");
     ui.add_function_combobox->addItems(scriptEnv->mathFunctions());
+    makeSearchableCombo(ui.add_function_combobox);
     updateFunctionDoc();
 
     connect(ui.add_function_combobox, SIGNAL(currentIndexChanged(int)), this,
@@ -160,9 +165,9 @@ void Matrix::setText(int row, int col, const QString &new_text)
     if (ok)
         d_future_matrix->setCell(row, col, res);
     else {
-        Script *script = scriptEnv->newScript(new_text, this,
-                                              QString("<%1_%2_%3>").arg(name()).arg(row).arg(col));
-        connect(script, SIGNAL(error(const QString &, const QString &, int)), scriptEnv,
+        std::unique_ptr<Script> script(scriptEnv->newScript(
+                new_text, this, QString("<%1_%2_%3>").arg(name()).arg(row).arg(col)));
+        connect(script.get(), SIGNAL(error(const QString &, const QString &, int)), scriptEnv,
                 SIGNAL(error(const QString &, const QString &, int)));
 
         script->setInt(row + 1, "row");
@@ -171,7 +176,8 @@ void Matrix::setText(int row, int col, const QString &new_text)
         script->setInt(col + 1, "j");
 
         QVariant ret = script->eval();
-        setCell(row, col, ret.toDouble());
+        if (ret.isValid()) // a mistake: the old number stays
+            setCell(row, col, ret.toDouble());
     }
 }
 
@@ -209,6 +215,24 @@ QString Matrix::saveToString(const QString &geometry)
 	s +="</matrix>\n";
 	return s;
 #endif
+}
+
+void Matrix::restore(const QStringList &lst)
+{
+    for (int i = 0; i < lst.size(); i++) {
+        const QStringList fields = lst.at(i).split("\t");
+        if (fields[0] == "ColWidth" && fields.size() > 1)
+            setColumnsWidth(fields[1].toInt());
+        else if (fields[0] == "<formula>") {
+            QStringList text;
+            for (i++; i < lst.size() && lst.at(i) != "</formula>"; i++)
+                text << lst.at(i);
+            setFormula(text.join("\n"));
+        } else if (fields[0] == "TextFormat" && fields.size() > 2 && !fields[1].isEmpty())
+            setTextFormat(fields[1].at(0), fields[2].toInt());
+        else if (fields[0] == "Coordinates" && fields.size() > 4)
+            setCoordinates(fields[1].toDouble(), fields[2].toDouble(), fields[3].toDouble(), fields[4].toDouble());
+    }
 }
 
 QString Matrix::saveAsTemplate(const QString &info)
@@ -306,7 +330,7 @@ double Matrix::determinant()
     int cols = numCols();
 
     if (rows != cols) {
-        QMessageBox::critical(0, tr("Error"), tr("Calculation failed, the matrix is not square!"));
+        showCalcError(0, tr("Error"), tr("Calculation failed, the matrix is not square!"));
         return GSL_POSINF;
     }
 
@@ -336,7 +360,7 @@ void Matrix::invert()
     int cols = numCols();
 
     if (rows != cols) {
-        QMessageBox::critical(0, tr("Error"), tr("Inversion failed, the matrix is not square!"));
+        showCalcError(0, tr("Error"), tr("Inversion failed, the matrix is not square!"));
         return;
     }
 
@@ -352,20 +376,52 @@ void Matrix::invert()
     gsl_permutation *p = gsl_permutation_alloc(cols);
     gsl_linalg_LU_decomp(A, p, &i);
 
+    // Detect singularity via LU diagonal entries (unlike gsl_linalg_LU_det, this does not overflow
+    // or underflow to inf/0 on large well-conditioned matrices).
+    double maxDiag = 0.0;
+    for (int k = 0; k < rows; ++k) {
+        const double u = fabs(gsl_matrix_get(A, k, k));
+        if (!std::isfinite(u)) {
+            maxDiag = -1.0;
+            break;
+        }
+        if (u > maxDiag)
+            maxDiag = u;
+    }
+    bool singular = (maxDiag <= 0.0);
+    if (!singular) {
+        const double tol = maxDiag * 1e-15;
+        for (int k = 0; k < rows; ++k) {
+            if (fabs(gsl_matrix_get(A, k, k)) <= tol) {
+                singular = true;
+                break;
+            }
+        }
+    }
+    if (singular) {
+        gsl_matrix_free(A);
+        gsl_permutation_free(p);
+        QApplication::restoreOverrideCursor();
+        showCalcError(0, tr("Error"), tr("Inversion failed, the matrix is singular (its determinant is 0)!"));
+        return;
+    }
+
     gsl_matrix *inverse = gsl_matrix_alloc(rows, cols);
     gsl_linalg_LU_invert(A, p, inverse);
 
     gsl_matrix_free(A);
     gsl_permutation_free(p);
 
-    this->blockSignals(true);
-    for (i = 0; i < rows; i++) {
+    std::vector<std::vector<std::pair<double, bool>>> invVals(
+            rows, std::vector<std::pair<double, bool>>(cols));
+    for (i = 0; i < rows; i++)
         for (int j = 0; j < cols; j++)
-            setCell(i, j, gsl_matrix_get(inverse, i, j));
-    }
-    this->blockSignals(false);
+            invVals[i][j] = std::make_pair(gsl_matrix_get(inverse, i, j), true);
 
     gsl_matrix_free(inverse);
+    this->blockSignals(true);
+    d_future_matrix->setCells(0, 0, invVals);
+    this->blockSignals(false);
     QApplication::restoreOverrideCursor();
     emit modifiedWindow(this);
 }
@@ -393,11 +449,14 @@ void Matrix::forgetSavedCells()
 
 bool Matrix::recalculate()
 {
+    if (formula().trimmed().isEmpty()) // nothing to calculate with
+        return false;
+
     QApplication::setOverrideCursor(QCursor(Qt::WaitCursor));
-    Script *script = scriptEnv->newScript(formula(), this, QString("<%1>").arg(name()));
-    connect(script, SIGNAL(error(const QString &, const QString &, int)), scriptEnv,
+    std::unique_ptr<Script> script(scriptEnv->newScript(formula(), this, QString("<%1>").arg(name())));
+    connect(script.get(), SIGNAL(error(const QString &, const QString &, int)), scriptEnv,
             SIGNAL(error(const QString &, const QString &, int)));
-    connect(script, SIGNAL(print(const QString &)), scriptEnv, SIGNAL(print(const QString &)));
+    connect(script.get(), SIGNAL(print(const QString &)), scriptEnv, SIGNAL(print(const QString &)));
     if (!script->compile()) {
         QApplication::restoreOverrideCursor();
         return false;
@@ -409,18 +468,25 @@ bool Matrix::recalculate()
     int endRow = lastSelectedRow(false);
     int startCol = firstSelectedColumn(false);
     int endCol = lastSelectedColumn(false);
+    // nothing selected (for example when called from a script): calculate the whole matrix
+    const bool whole = startRow < 0 || startCol < 0 || endRow < 0 || endCol < 0;
+    if (whole) {
+        startRow = startCol = 0;
+        endRow = numRows() - 1;
+        endCol = numCols() - 1;
+    }
 
     QVariant ret;
     saveCellsToMemory();
-    double dx = fabs(xEnd() - xStart()) / (double)(numRows() - 1);
-    double dy = fabs(yEnd() - yStart()) / (double)(numCols() - 1);
+    double dx = numCols() > 1 ? (xEnd() - xStart()) / (double)(numCols() - 1) : 0.0;
+    double dy = numRows() > 1 ? (yEnd() - yStart()) / (double)(numRows() - 1) : 0.0;
     std::pair<double, bool> unsetValue(std::numeric_limits<double>::quiet_NaN(), false);
     std::vector<std::vector<std::pair<double, bool>>> calculatedValues(
             endRow - startRow + 1,
             std::vector<std::pair<double, bool>>(endCol - startCol + 1, unsetValue));
     for (int row = startRow; row <= endRow; row++)
         for (int col = startCol; col <= endCol; col++) {
-            if (!isCellSelected(row, col))
+            if (!whole && !isCellSelected(row, col))
                 continue;
             script->setInt(row + 1, "i");
             script->setInt(row + 1, "row");
@@ -578,8 +644,7 @@ void Matrix::print(const QString &fileName)
         printer.setOutputFormat(QPrinter::PdfFormat);
         printer.setOutputFileName(fileName);
     } else {
-        QPrintDialog printDialog(&printer);
-        if (printDialog.exec() != QDialog::Accepted)
+        if (!choosePrinter(printer, this))
             return;
     }
 

@@ -35,10 +35,50 @@
 %Import QtCore/QtCoremod.sip
 %Import QtGui/QtGuimod.sip
 
-%If (Qt_5_0_0 -)
 %Import QtWidgets/QtWidgetsmod.sip
 %Import QtPrintSupport/QtPrintSupportmod.sip
+
+%MappedType QVector<qreal>
+{
+%TypeHeaderCode
+#include <QVector>
 %End
+
+%ConvertFromTypeCode
+    PyObject *l = PyList_New(sipCpp->size());
+    if (!l)
+        return 0;
+    for (int i = 0; i < sipCpp->size(); ++i) {
+        PyObject *f = PyFloat_FromDouble(sipCpp->at(i));
+        if (!f) {
+            Py_DECREF(l);
+            return 0;
+        }
+        PyList_SetItem(l, i, f);
+    }
+    return l;
+%End
+
+%ConvertToTypeCode
+    if (sipIsErr == NULL)
+        return PySequence_Check(sipPy) && !PyUnicode_Check(sipPy);
+    QVector<qreal> *qv = new QVector<qreal>;
+    Py_ssize_t n = PySequence_Size(sipPy);
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        PyObject *it = PySequence_GetItem(sipPy, i);
+        double d = it ? PyFloat_AsDouble(it) : -1.0;
+        Py_XDECREF(it);
+        if (PyErr_Occurred()) {
+            delete qv;
+            *sipIsErr = 1;
+            return 0;
+        }
+        qv->append(d);
+    }
+    *sipCppPtr = qv;
+    return sipGetState(sipTransferObj);
+%End
+};
 
 %ModuleHeaderCode
 #if PY_MAJOR_VERSION >= 3
@@ -252,6 +292,9 @@ class MyWidget: QMdiSubWindow /PyName=MDIWindow/
 %End
 public:
   enum CaptionPolicy{Name = 0, Label = 1, Both = 2};
+  //! hide the window like Windows > Hide Window (it stays in the project explorer)
+  void setHidden() /PyName=hideWindow/;
+
 
   SIP_PYOBJECT windowLabel();
 %MethodCode
@@ -322,8 +365,8 @@ class Table: MyWidget
 				sipIsErr = 1;\
 				PyErr_Format(PyExc_ValueError, "There's no column named %s in table %s!", PYUNICODE_AsUTF8(tmp),\
 						sipCpp->name().toUtf8().constData());\
-				Py_DECREF(tmp);\
 			}\
+			Py_DECREF(tmp);\
 		}\
 	 }
 #define CHECK_TABLE_ROW(arg)\
@@ -459,14 +502,17 @@ public:
   for (int i=0; i<n; i++) {
 	  PyObject *str = PyObject_Str(PyTuple_GET_ITEM(a0,i));
 	  if (str) {
-		  cols << sipCpp->column(PYUNICODE_AsUTF8(str));
+		  Column *c = sipCpp->column(PYUNICODE_AsUTF8(str));
+		  if (c)
+			  cols << c;
 		  Py_DECREF(str);
 	  } else {
 		  sipIsErr = 1;
 		  break;
 	  }
   }
-  sipCpp->d_future_table->sortColumns(lead, cols, a2==0);
+  if (!sipIsErr)
+	  sipCpp->d_future_table->sortColumns(lead, cols, a2==0);
 %End
 	void setCommand(SIP_PYOBJECT, const QString&) /Deprecated/;
 %MethodCode
@@ -547,19 +593,35 @@ public:
 
 	QVector<qreal> column(int col, int first_row, int last_row);
 %MethodCode
-	sipRes = new QVector<qreal>(sipCpp->d_future_matrix->columnCells(a0, a1, a2));
+	if (a0 < 0 || a0 >= sipCpp->numCols() || a1 < 0 || a2 >= sipCpp->numRows() || a2 < a1) {
+		sipIsErr = 1;
+		PyErr_Format(PyExc_ValueError, "Not inside of matrix %s!", sipCpp->objectName().toUtf8().constData());
+	} else
+		sipRes = new QVector<qreal>(sipCpp->d_future_matrix->columnCells(a0, a1, a2));
 %End
 	void setColumn(int col, int first_row, const QVector<qreal> &values);
 %MethodCode
-	sipCpp->d_future_matrix->setColumnCells(a0, a1, a1+a2->size()-1, *a2);
+	if (a0 < 0 || a0 >= sipCpp->numCols() || a1 < 0 || a1 + (int)a2->size() - 1 >= sipCpp->numRows() || a2->isEmpty()) {
+		sipIsErr = 1;
+		PyErr_Format(PyExc_ValueError, "Not inside of matrix %s!", sipCpp->objectName().toUtf8().constData());
+	} else
+		sipCpp->d_future_matrix->setColumnCells(a0, a1, a1+a2->size()-1, *a2);
 %End
 	QVector<qreal> row(int row, int first_column, int last_column);
 %MethodCode
-	sipRes = new QVector<qreal>(sipCpp->d_future_matrix->rowCells(a0, a1, a2));
+	if (a0 < 0 || a0 >= sipCpp->numRows() || a1 < 0 || a2 >= sipCpp->numCols() || a2 < a1) {
+		sipIsErr = 1;
+		PyErr_Format(PyExc_ValueError, "Not inside of matrix %s!", sipCpp->objectName().toUtf8().constData());
+	} else
+		sipRes = new QVector<qreal>(sipCpp->d_future_matrix->rowCells(a0, a1, a2));
 %End
 	void setRow(int row, int first_column, const QVector<qreal> & values);
 %MethodCode
-	sipCpp->d_future_matrix->setRowCells(a0, a1, a1+a2->size()-1, *a2);
+	if (a0 < 0 || a0 >= sipCpp->numRows() || a1 < 0 || a1 + (int)a2->size() - 1 >= sipCpp->numCols() || a2->isEmpty()) {
+		sipIsErr = 1;
+		PyErr_Format(PyExc_ValueError, "Not inside of matrix %s!", sipCpp->objectName().toUtf8().constData());
+	} else
+		sipCpp->d_future_matrix->setRowCells(a0, a1, a1+a2->size()-1, *a2);
 %End
 
     double xStart();
@@ -638,6 +700,7 @@ public:
   void setBackgroundColor(const QColor&);
   void setFont(const QFont&);
   void setOriginCoord(double, double);
+  void setOrigin(const QPoint&); // pixels from the corner of the plot area
 
 private:
   Legend(const Legend&);
@@ -647,6 +710,7 @@ class QwtSymbol
 {
 %TypeHeaderCode
 #include <qwt_symbol.h>
+#include "QwtCompat.h"
 #include "ColorButton.h"
 %End
 	public:
@@ -668,15 +732,11 @@ class QwtSymbol
         VLine, 
         Star1, 
         Star2, 
-        Hexagon, 
-
-        StyleCnt 
+        Hexagon
     };
 
     QwtSymbol();
     QwtSymbol(Style st, const QBrush &bd, const QPen &pn, const QSize &s);
-
-    virtual QwtSymbol *clone() const;
 
     void setSize(const QSize &s);
     void setSize(int a, int b = -1);
@@ -747,7 +807,13 @@ class QwtPlotCurve
 	public:
 		int dataSize() const;
 		double x(int i) const;
+%MethodCode
+	sipRes = sipCpp->sample(a0).x();
+%End
 		double y(int i) const;
+%MethodCode
+	sipRes = sipCpp->sample(a0).y();
+%End
 		double minXValue() const;
 		double maxXValue() const;
 		double minYValue() const;
@@ -765,10 +831,28 @@ class QwtPlotCurve
 		void setBrush(const QBrush &);
 		const QBrush &brush() const;
 
-		void setSymbol(const QwtSymbol &s);
-		const QwtSymbol& symbol() const;
+		// size and colour of the symbols, the shape stays; an invalid colour is ignored
+		void setSymbolLook(int size, const QColor &color);
 %MethodCode
-	sipRes = sipCpp->symbol().clone();
+	Symbol sym = curveSymbol(sipCpp);
+	sym.setSize(QSize(a0, a0));
+	if (a1->isValid()) {
+		QPen pen = sym.pen();
+		pen.setColor(*a1);
+		sym.setPen(pen);
+		QBrush brush = sym.brush();
+		brush.setColor(*a1);
+		sym.setBrush(brush);
+	}
+	sipCpp->setSymbol(sym.clone());
+%End
+		void setSymbol(const QwtSymbol &s);
+%MethodCode
+	sipCpp->setSymbol(Symbol(*a0).clone());
+%End
+		QwtSymbol *symbol() const /Factory/;
+%MethodCode
+	sipRes = new Symbol(curveSymbol(sipCpp));
 %End
 
 	 // convenience methods for scripting
@@ -913,6 +997,7 @@ class Graph : QWidget /PyName=Layer/
 #include "src/Legend.h"
 #include "src/ColorButton.h"
 #include "src/FunctionCurve.h"
+#include "src/QwtErrorPlotCurve.h"
 #include "src/DataPointPicker.h"
 #include <qwt_plot_canvas.h>
 %End
@@ -995,6 +1080,16 @@ public:
 	for (int i = 0; i<sipCpp->curves(); i++)
 		sipRes->append(sipCpp->curve(i));
 %End
+  QStringList curvesList() /PyName=curveNames/; // "table_column"
+  // error bars: the index of their curve; -1 for any other curve
+  int masterCurve(int index);
+%MethodCode
+	sipRes = -1;
+	if (auto *er = dynamic_cast<QwtErrorPlotCurve *>(sipCpp->curve(a0)))
+		for (int i = 0; i < sipCpp->curves() && er->masterCurve(); i++)
+			if (sipCpp->curve(i) == er->masterCurve())
+				sipRes = i;
+%End
   void showCurve(int index, bool visible=true);
 
   QwtPlotCurve* curve(int index);
@@ -1002,7 +1097,7 @@ public:
 
   void addErrorBars(const QString&, Table *, const QString&,
 		  int type = 1, int width = 1, int cap = 8, const QColor& color = QColor(Qt::black),
-		  bool through = true, bool minus = true, bool plus = true);
+		  bool through = false, bool minus = true, bool plus = true);
 
   void addArrow(ArrowMarker*);
 
@@ -1010,11 +1105,15 @@ public:
   ImageMarker* addImage(const QString& fileName);
   
   void setTitle(const QString& t);
+  void setTitleFont(const QFont& font);
+  void setAxisTitleFont(int axis, const QFont& font);
+  void setAxisFont(int axis, const QFont& font);
   Legend* newLegend();
   Legend* newLegend(const QString&);
   void setLegend(const QString&);
 %MethodCode
-  sipCpp->legend()->setText(*a0);
+  if (Legend *lg = sipCpp->legend())
+      lg->setText(*a0);
 %End
 
   Legend* legend();
@@ -1023,6 +1122,7 @@ public:
   void addTimeStamp();
 
   void enableAxis(int axis, bool on = true);
+  QString axisTitle(int axis);
   void setXAxisTitle(const QString& text) /PyName=setXTitle/;
   void setYAxisTitle(const QString& text) /PyName=setYTitle/;
   void setRightAxisTitle(const QString &text) /PyName=setRightTitle/;
@@ -1036,6 +1136,40 @@ public:
   void setFrame(int width = 1, const QColor& color = QColor(Qt::black));
   void setBackgroundColor(const QColor& color);
   void setCanvasBackground(const QColor& color) /PyName=setCanvasColor/;
+  // the look of the plot, for figure styles
+  int frameWidth();
+%MethodCode
+	sipRes = sipCpp->plotWidget()->lineWidth();
+%End
+  void setAxesColor(const QColor& color); // axes, their numbers and titles, the title of the plot
+%MethodCode
+	QStringList l;
+	for (int i = 0; i < 4; i++)
+		l << COLORNAME(*a0);
+	sipCpp->setAxesColors(l);
+	sipCpp->setAxesNumColors(l);
+	sipCpp->setXAxisTitleColor(*a0);
+	sipCpp->setYAxisTitleColor(*a0);
+	sipCpp->setRightAxisTitleColor(*a0);
+	sipCpp->setTopAxisTitleColor(*a0);
+	sipCpp->setTitleColor(*a0);
+%End
+  QColor axisColor(int axis);
+  QFont axisFont(int axis);
+  QFont axisTitleFont(int axis);
+  void setAxesLinewidth(int width);
+  int axesLinewidth();
+%MethodCode
+	sipRes = sipCpp->plotWidget()->axesLinewidth();
+%End
+  QColor canvasColor();
+%MethodCode
+	sipRes = new QColor(sipCpp->plotWidget()->canvasBackground().color());
+%End
+  QColor backgroundColor();
+%MethodCode
+	sipRes = new QColor(sipCpp->plotWidget()->paletteBackgroundColor());
+%End
 
   void showGrid(int);
   void showGrid();
@@ -1061,17 +1195,18 @@ public:
          sipIsErr=1;
          PyErr_Format(PyExc_ValueError, "Invalid axis attachment!");\
     }
-	if (a0>=sipCpp->curves())
+	if (a0 < 0 || a0 >= sipCpp->curves())
 	{
          sipIsErr=1;
-         PyErr_Format(PyExc_ValueError, "Invalid curve index! is %d, should be less than %d",a0,sipCpp->curves());\
+         PyErr_Format(PyExc_ValueError, "Invalid curve index! is %d, should be in [0, %d)",a0,sipCpp->curves());\
 	}
 	if (sipIsErr == 0)
 	{
-        QwtPlotItem* pItem;
-		pItem = sipCpp->plotItem(a0);
-		pItem->setAxis(a1, a2);
-		sipCpp->setAutoScale();
+        QwtPlotItem* pItem = sipCpp->plotItem(a0);
+        if (pItem) {
+            pItem->setAxes(a1, a2);
+            sipCpp->setAutoScale();
+        }
 	}
 %End
 
@@ -1133,6 +1268,8 @@ public:
   void exportImage(const QString& fileName, int quality = -1);
   void exportVector(const QString& fileName, int res = 0, bool color = true,
                     bool keepAspect = true, QPageSize pageSize = QPageSize(QPageSize::Custom));
+  void exportFigure(const QString& fileName, double widthMm, double heightMm = 0, bool color = true);
+  void exportPgfplots(const QString& fileName);
 
   void print() /PyName=printDialog/;
 private:
@@ -1150,6 +1287,8 @@ public:
   void executeAll();
   bool autoexec() const;
   void setAutoexec(bool);
+  bool consolePython() const;
+  void setConsolePython(bool);
   QString text();
   void setText(const QString &s);
   QString exportASCII(const QString &file);
@@ -1170,6 +1309,8 @@ class ApplicationWindow: QMainWindow
 // without this, app.windows() returns Tables as QWidgets (strangely, Notes
 // are returned correctly in any case)
 sipType = sipFindType(sipCpp->metaObject()->className());
+if (!sipType && sipCpp->inherits("Table")) // statistics of a table
+	sipType = sipType_Table;
 %End
 
 public:
@@ -1178,6 +1319,7 @@ public:
   ::exit(a0);
 %End
   void switchToLanguage(const QString& locale);
+  QString defaultGraphStyle() const; // the look of a new graph, JSON
 
   Table* table(const QString&);
 %MethodCode
@@ -1262,14 +1404,14 @@ public:
 			 QPen pen = curve->pen();
 			 pen.setColor(ColorButton::color(a3));
 			 curve->setPen(pen);
-			 QwtSymbol symbol = curve->symbol();
+			 Symbol symbol = curveSymbol(curve);
 			 pen = symbol.pen();
 			 pen.setColor(ColorButton::color(a3));
 			 symbol.setPen(pen);
 			 QBrush brush = symbol.brush();
 			 brush.setColor(ColorButton::color(a3));
 			 symbol.setBrush(brush);
-			 curve->setSymbol(symbol);
+			 curve->setSymbol(symbol.clone());
 		 }
     }
   }
@@ -1283,19 +1425,21 @@ public:
     QStringList l;
     l << *a1;
     sipRes = sipCpp->multilayerPlot(a0, l, a2);
-    if (a3 >= 0) {
+    if (sipRes && sipRes->activeGraph() && a3 >= 0) {
        QwtPlotCurve * c = sipRes->activeGraph()->curve(0);
-       QPen pen = c->pen();
-       pen.setColor(ColorButton::color(a3));
-       c->setPen(pen);
-		 QwtSymbol symbol = c->symbol();
-		 pen = symbol.pen();
-		 pen.setColor(ColorButton::color(a3));
-		 symbol.setPen(pen);
-		 QBrush brush = symbol.brush();
-		 brush.setColor(ColorButton::color(a3));
-		 symbol.setBrush(brush);
-		 c->setSymbol(symbol);
+       if (c) {
+           QPen pen = c->pen();
+           pen.setColor(ColorButton::color(a3));
+           c->setPen(pen);
+           Symbol symbol = curveSymbol(c);
+           pen = symbol.pen();
+           pen.setColor(ColorButton::color(a3));
+           symbol.setPen(pen);
+           QBrush brush = symbol.brush();
+           brush.setColor(ColorButton::color(a3));
+           symbol.setBrush(brush);
+           c->setSymbol(symbol.clone());
+       }
     }
   }
 %End
@@ -1350,6 +1494,15 @@ public:
   virtual void fit();
 
   bool setYErrorSource(ErrorSource err, const QString& colName = QString());
+  // plain numbers, as scripts written for PyQt5 pass them
+  bool setYErrorSource(int err, const QString& colName = QString());
+%MethodCode
+  if (a0 < Fit::UnknownErrors || a0 > Fit::CustomErrors) {
+    sipIsErr = 1;
+    PyErr_Format(PyExc_ValueError, "Invalid error source %d (0 to 3 expected).", a0);
+  } else
+    sipRes = sipCpp->setYErrorSource(static_cast<Fit::ErrorSource>(a0), *a1);
+%End
 
   bool setDataFromCurve(const QString&, Graph*=0);
 
@@ -1378,13 +1531,22 @@ for (int i=0; i<n; i++) {
   } else
     values[i] = 0;
 }
-sipCpp->setInitialGuesses(values);
-delete values;
+if (!sipIsErr)
+  sipCpp->setInitialGuesses(values);
+delete[] values;
 %End
 
   virtual void guessInitialValues();
 
   void setAlgorithm(Algorithm);
+  void setAlgorithm(int);
+%MethodCode
+  if (a0 < Fit::ScaledLevenbergMarquardt || a0 > Fit::NelderMeadSimplex) {
+    sipIsErr = 1;
+    PyErr_Format(PyExc_ValueError, "Invalid algorithm %d (0 to 2 expected).", a0);
+  } else
+    sipCpp->setAlgorithm(static_cast<Fit::Algorithm>(a0));
+%End
 
   void setTolerance(double);
 
@@ -1445,10 +1607,12 @@ ApplicationWindow *sipscidavis_app()
 {
   int iserr = 0;
   PyObject *me = PyImport_ImportModule("scidavis");
+  if (!me)
+    return NULL;
   PyObject *mydict = PyModule_GetDict(me);
-  PyObject *pyapp = PyDict_GetItemString(mydict,"app");
+  PyObject *pyapp = mydict ? PyDict_GetItemString(mydict,"app") : NULL;
   Py_DECREF(me);
-  if (sipCanConvertToType(pyapp, sipType_ApplicationWindow, SIP_NOT_NONE))
+  if (pyapp && sipCanConvertToType(pyapp, sipType_ApplicationWindow, SIP_NOT_NONE))
     return (ApplicationWindow*) sipConvertToType(pyapp, sipType_ApplicationWindow, NULL, SIP_NOT_NONE, NULL, &iserr);
   else
     return NULL;
@@ -1578,7 +1742,8 @@ public:
       l << item;
     else
       sipIsErr = 1;
-  sipCpp->setParametersList(l);
+  if (!sipIsErr)
+    sipCpp->setParametersList(l);
 %End
   // TODO: make it accept Python callables
   void setFormula(const QString&);
@@ -1931,6 +2096,8 @@ class PythonScripting
 %End
 public:
   void write(const QString&);
+  void flush();
+  bool isatty();
 private:
   PythonScripting(const PythonScripting&);
 };
@@ -1941,6 +2108,8 @@ class PythonScript
 %End
 public:
   void write(const QString&);
+  void flush();
+  bool isatty();
 private:
   PythonScript(const PythonScript&);
 };

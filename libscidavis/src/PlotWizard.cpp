@@ -118,7 +118,7 @@ PlotWizard::PlotWizard(QWidget *parent, Qt::WindowFlags fl) : QDialog(parent, fl
     vlayout->addLayout(bottomLayout);
 
     // signals and slots connections
-    connect(boxTables, SIGNAL(activated(const QString &)), this,
+    connect(boxTables, SIGNAL(textActivated(const QString &)), this,
             SLOT(changeColumnsList(const QString &)));
     connect(buttonOk, SIGNAL(clicked()), this, SLOT(accept()));
     connect(buttonCancel, SIGNAL(clicked()), this, SLOT(reject()));
@@ -138,10 +138,10 @@ QSize PlotWizard::sizeHint() const
 
 void PlotWizard::accept()
 {
-    QStringList curves, curves3D, ribbons;
+    QStringList curves, errorBars, curves3D, ribbons;
     for (int i = 0; i < plotAssociations->count(); i++) {
         QString text = plotAssociations->item(i)->text();
-        if (text.endsWith("(X)")) {
+        if (!text.contains("(Y)") && !text.contains("(Z)")) {
             QMessageBox::critical(this, tr("Error"),
                                   tr("Please define a Y column for the following curve") + ":\n\n"
                                           + text);
@@ -154,22 +154,19 @@ void PlotWizard::accept()
             else if (!text.contains("(Y)") && !ribbons.contains(text))
                 ribbons << text;
         } else if (text.contains("(xErr)") || text.contains("(yErr)")) {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
             QStringList lst = text.split(",", Qt::SkipEmptyParts);
-#else
-            QStringList lst = text.split(",", QString::SkipEmptyParts);
-#endif
             lst.pop_back();
             QString master_curve = lst.join(",");
 
             if (!curves.contains(master_curve))
-                curves.prepend(master_curve);
+                curves << master_curve;
 
-            if (!curves.contains(text))
-                curves << text; // add error bars at the end of the list.
+            if (!errorBars.contains(text))
+                errorBars << text;
         } else if (!curves.contains(text))
-            curves.prepend(text);
+            curves << text;
     }
+    curves << errorBars; // after the curves that they belong to
 
     if (curves.count() > 0)
         emit plot(curves);
@@ -186,19 +183,19 @@ void PlotWizard::accept()
 
 void PlotWizard::changeColumnsList(const QString &table)
 {
-    QStringList newList;
-
-    for (int i = 0; i < columns.count(); i++) {
-        QString s = columns[i];
-        if (s.contains(table))
-            newList << s.remove(table + "_");
-    }
-    setColumnsListBoxContents(newList);
+    // the table itself: "a_b_1" may be a column of "a" or of "a_b"
+    auto *app = qobject_cast<ApplicationWindow *>(parent());
+    QStringList names;
+    if (app)
+        for (MyWidget *w : app->windowsList())
+            if (w->inherits("Table") && w->name() == table)
+                names = static_cast<Table *>(w)->colNames();
+    setColumnsListBoxContents(names);
 }
 
 void PlotWizard::addXCol()
 {
-    if (noCurves())
+    if (noCurves() || !plotAssociations->currentItem() || !columnsList->currentItem())
         return;
 
     QString text = plotAssociations->currentItem()->text();
@@ -211,7 +208,7 @@ void PlotWizard::addXCol()
 
 void PlotWizard::addYCol()
 {
-    if (noCurves())
+    if (noCurves() || !plotAssociations->currentItem() || !columnsList->currentItem())
         return;
 
     QString text = plotAssociations->currentItem()->text();
@@ -227,7 +224,7 @@ void PlotWizard::addYCol()
 
 void PlotWizard::addZCol()
 {
-    if (noCurves())
+    if (noCurves() || !plotAssociations->currentItem() || !columnsList->currentItem())
         return;
 
     QString text = plotAssociations->currentItem()->text();
@@ -246,7 +243,7 @@ void PlotWizard::addZCol()
 
 void PlotWizard::addXErrCol()
 {
-    if (noCurves())
+    if (noCurves() || !plotAssociations->currentItem() || !columnsList->currentItem())
         return;
 
     QString text = plotAssociations->currentItem()->text();
@@ -268,7 +265,7 @@ void PlotWizard::addXErrCol()
 
 void PlotWizard::addYErrCol()
 {
-    if (noCurves())
+    if (noCurves() || !plotAssociations->currentItem() || !columnsList->currentItem())
         return;
 
     QString text = plotAssociations->currentItem()->text();
@@ -296,7 +293,7 @@ void PlotWizard::addCurve()
 
 void PlotWizard::removeCurve()
 {
-    plotAssociations->takeItem(plotAssociations->currentRow());
+    delete plotAssociations->takeItem(plotAssociations->currentRow());
 }
 
 void PlotWizard::insertTablesList(const QStringList &tables)

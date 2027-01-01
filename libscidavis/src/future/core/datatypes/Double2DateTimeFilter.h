@@ -53,7 +53,7 @@ public:
     virtual QTime timeAt(int row) const { return dateTimeAt(row).time(); }
     virtual QDateTime dateTimeAt(int row) const
     {
-        if (!d_inputs.value(0))
+        if (!d_inputs.value(0) || d_inputs.value(0)->isInvalid(row)) // an empty cell has no date
             return QDateTime();
         double input_value = d_inputs.value(0)->valueAt(row);
         return makeDateTime(input_value);

@@ -55,10 +55,10 @@ Grid::Grid() : QwtPlotGrid(), mrkX(-1), mrkY(-1)
   \param r Contents rect of the plot canvas
   */
 void Grid::draw(QPainter *painter, const QwtScaleMap &mx, const QwtScaleMap &my,
-                const QRect &r) const
+                const QRectF &r) const
 {
     //  draw minor X gridlines
-    painter->setPen(minPen());
+    painter->setPen(minorPen());
 
     if (xMinEnabled()) {
         drawLines(painter, r, Qt::Vertical, mx, xScaleDiv().ticks(QwtScaleDiv::MinorTick));
@@ -74,7 +74,7 @@ void Grid::draw(QPainter *painter, const QwtScaleMap &mx, const QwtScaleMap &my,
     }
 
     //  draw major X gridlines
-    painter->setPen(majPen());
+    painter->setPen(majorPen());
 
     if (xEnabled()) {
         drawLines(painter, r, Qt::Vertical, mx, xScaleDiv().ticks(QwtScaleDiv::MajorTick));
@@ -88,9 +88,10 @@ void Grid::draw(QPainter *painter, const QwtScaleMap &mx, const QwtScaleMap &my,
     }
 }
 
-void Grid::drawLines(QPainter *painter, const QRect &rect, Qt::Orientation orientation,
-                     const QwtScaleMap &map, const QwtValueList &values) const
+void Grid::drawLines(QPainter *painter, const QRectF &rectF, Qt::Orientation orientation,
+                     const QwtScaleMap &map, const QList<double> &values) const
 {
+    const QRect rect = rectF.toAlignedRect();
     const int x1 = rect.left();
     const int x2 = rect.right() + 1;
     const int y1 = rect.top();
@@ -166,7 +167,7 @@ void Grid::load(const QStringList &grid)
     enableY(majorOnY);
     enableYMin(minorOnY);
 
-    setAxis(xAxis, yAxis);
+    setAxes(xAxis, yAxis);
 
     enableZeroLineX(xZeroOn);
     enableZeroLineY(yZeroOn);
@@ -182,13 +183,13 @@ void Grid::enableZeroLineX(bool enable)
         QwtPlotMarker *m = new QwtPlotMarker();
         mrkX = d_plot->insertMarker(m);
         m->setRenderHint(QwtPlotItem::RenderAntialiased, false);
-        m->setAxis(xAxis(), yAxis());
+        m->setAxes(xAxis(), yAxis());
         m->setLineStyle(QwtPlotMarker::VLine);
         m->setValue(0.0, 0.0);
 
         int width = 1;
-        if (d_plot->canvas()->lineWidth())
-            width = d_plot->canvas()->lineWidth();
+        if (d_plot->plotCanvas()->lineWidth())
+            width = d_plot->plotCanvas()->lineWidth();
         else if (d_plot->axisEnabled(QwtPlot::yLeft) || d_plot->axisEnabled(QwtPlot::yRight))
             width = d_plot->axesLinewidth();
 
@@ -209,13 +210,13 @@ void Grid::enableZeroLineY(bool enable)
         QwtPlotMarker *m = new QwtPlotMarker();
         mrkY = d_plot->insertMarker(m);
         m->setRenderHint(QwtPlotItem::RenderAntialiased, false);
-        m->setAxis(xAxis(), yAxis());
+        m->setAxes(xAxis(), yAxis());
         m->setLineStyle(QwtPlotMarker::HLine);
         m->setValue(0.0, 0.0);
 
         int width = 1;
-        if (d_plot->canvas()->lineWidth())
-            width = d_plot->canvas()->lineWidth();
+        if (d_plot->plotCanvas()->lineWidth())
+            width = d_plot->plotCanvas()->lineWidth();
         else if (d_plot->axisEnabled(QwtPlot::xBottom) || d_plot->axisEnabled(QwtPlot::xTop))
             width = d_plot->axesLinewidth();
 
@@ -241,7 +242,7 @@ void Grid::copy(Grid *grid)
     enableY(grid->yEnabled());
     enableYMin(grid->yMinEnabled());
 
-    setAxis(grid->xAxis(), grid->yAxis());
+    setAxes(grid->xAxis(), grid->yAxis());
 
     enableZeroLineX(grid->xZeroLineEnabled());
     enableZeroLineY(grid->yZeroLineEnabled());

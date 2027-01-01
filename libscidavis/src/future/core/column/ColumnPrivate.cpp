@@ -142,6 +142,7 @@ Column::Private::Private(Column *owner, SciDAVis::ColumnDataType type, SciDAVis:
         static_cast<Double2StringFilter *>(d_output_filter)
                 ->setNumericFormat(
                         settings.value("/DefaultNumericFormat", 'f').toChar().toLatin1());
+        settings.endGroup(); // was missing: the open group leaked into every later settings access
 
         connect(static_cast<Double2StringFilter *>(d_output_filter), SIGNAL(formatChanged()),
                 d_owner, SLOT(notifyDisplayChange()));
@@ -274,7 +275,8 @@ void Column::Private::setColumnMode(SciDAVis::ColumnMode new_mode, AbstractFilte
     case SciDAVis::ColumnMode::DateTime: {
         new_in_filter = new String2DateTimeFilter();
         new_out_filter = new DateTime2StringFilter();
-        d_numeric_datetime_filter.reset(new NumericDateTimeBaseFilter());
+        if (!d_numeric_datetime_filter) // else the date of zero that the numbers were made with
+            d_numeric_datetime_filter.reset(new NumericDateTimeBaseFilter());
         if ((SciDAVis::ColumnMode::DateTime != old_mode) && (SciDAVis::ColumnMode::Month != old_mode)
             && (SciDAVis::ColumnMode::Day != old_mode)) {
             d_data = new QList<QDateTime>();
@@ -302,7 +304,7 @@ void Column::Private::setColumnMode(SciDAVis::ColumnMode new_mode, AbstractFilte
         // converter is provided, need to store for possible double -> datetime conversion later
         else if (old_mode == SciDAVis::ColumnMode::Numeric) {
             auto numeric_datetime_converter =
-                    reinterpret_cast<NumericDateTimeBaseFilter *>(converter);
+                    dynamic_cast<NumericDateTimeBaseFilter *>(converter);
             if (nullptr != numeric_datetime_converter)
                 // the ownership of converter is not taken, copy is stored
                 setNumericDateTimeFilter(
@@ -706,12 +708,10 @@ void Column::Private::insertRows(int before, int count)
             static_cast<QVector<double> *>(d_data)->insert(before, count, 0.0);
             break;
         case SciDAVis::TypeQDateTime:
-            for (int i = 0; i < count; i++)
-                static_cast<QList<QDateTime> *>(d_data)->insert(before, QDateTime());
+            static_cast<QList<QDateTime> *>(d_data)->insert(before, count, QDateTime());
             break;
         case SciDAVis::TypeQString:
-            for (int i = 0; i < count; i++)
-                static_cast<QStringList *>(d_data)->insert(before, QString());
+            static_cast<QStringList *>(d_data)->insert(before, count, QString());
             break;
         }
     }
@@ -738,12 +738,10 @@ void Column::Private::removeRows(int first, int count)
             static_cast<QVector<double> *>(d_data)->remove(first, corrected_count);
             break;
         case SciDAVis::TypeQDateTime:
-            for (int i = 0; i < corrected_count; i++)
-                static_cast<QList<QDateTime> *>(d_data)->removeAt(first);
+            static_cast<QList<QDateTime> *>(d_data)->remove(first, corrected_count);
             break;
         case SciDAVis::TypeQString:
-            for (int i = 0; i < corrected_count; i++)
-                static_cast<QStringList *>(d_data)->removeAt(first);
+            static_cast<QStringList *>(d_data)->remove(first, corrected_count);
             break;
         }
     }
@@ -928,7 +926,7 @@ void Column::Private::replaceDateTimes(int first, const QList<QDateTime> &new_va
 
     for (int i = 0; i < num_rows; i++) {
         static_cast<QList<QDateTime> *>(d_data)->replace(first + i, new_values.at(i));
-        d_validity.setValue(i, !new_values.at(i).isValid());
+        d_validity.setValue(first + i, !new_values.at(i).isValid());
     }
     emit d_owner->dataChanged(d_owner);
 }

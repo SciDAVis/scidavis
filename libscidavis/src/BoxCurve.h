@@ -30,6 +30,7 @@
 #define BOXCURVE_H
 
 #include "PlotCurve.h"
+#include "QwtCompat.h"
 #include <qwt_plot.h>
 #include <qwt_symbol.h>
 
@@ -44,7 +45,7 @@ public:
 
     void copy(const BoxCurve *b);
 
-    virtual QwtDoubleRect boundingRect() const;
+    virtual QRectF boundingRect() const;
 
     QwtSymbol::Style minStyle() { return min_style; };
     void setMinStyle(QwtSymbol::Style s) { min_style = s; };
@@ -78,8 +79,7 @@ public:
     virtual bool loadData();
 
 private:
-    void draw(QPainter *painter, const QwtScaleMap &xMap, const QwtScaleMap &yMap, int from,
-              int to) const;
+    void drawSeries(QPainter *painter, const QwtScaleMap &xMap, const QwtScaleMap &yMap, const QRectF &canvasRect, int from, int to) const override;
     void drawBox(QPainter *painter, const QwtScaleMap &xMap, const QwtScaleMap &yMap, double *dat,
                  int size) const;
     using QwtPlotCurve::drawSymbols;
@@ -89,27 +89,6 @@ private:
     QwtSymbol::Style min_style, max_style, mean_style, p99_style, p1_style;
     double b_coeff, w_coeff;
     int b_style, b_width, b_range, w_range;
-};
-
-//! Single array data (extension to QwtData)
-class QwtSingleArrayData : public QwtData
-{
-public:
-    QwtSingleArrayData(const double x, QwtArray<double> y, size_t)
-    {
-        d_y = y;
-        d_x = x;
-    };
-
-    virtual QwtData *copy() const { return new QwtSingleArrayData(d_x, d_y, size()); };
-
-    virtual size_t size() const { return d_y.size(); };
-    virtual double x(size_t) const { return d_x; };
-    virtual double y(size_t i) const { return d_y[int(i)]; };
-
-private:
-    QwtArray<double> d_y;
-    double d_x;
 };
 
 #endif

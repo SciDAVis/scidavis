@@ -49,24 +49,25 @@ QwtPieCurve::QwtPieCurve(Table *t, const QString &name, int startRow, int endRow
     setType(Graph::Pie);
 }
 
-void QwtPieCurve::draw(QPainter *painter, const QwtScaleMap &xMap, const QwtScaleMap &yMap,
-                       int from, int to) const
+void QwtPieCurve::drawSeries(QPainter *painter, const QwtScaleMap &xMap, const QwtScaleMap &yMap, const QRectF &canvasRect, int from, int to) const
 {
+    if (to < 0)
+        to = int(dataSize()) - 1;
     if (!painter || dataSize() <= 0)
         return;
 
     if (to < 0)
         to = dataSize() - 1;
 
-    drawPie(painter, xMap, yMap, from, to);
+    drawPie(painter, xMap, yMap, canvasRect, from, to);
 }
 
-void QwtPieCurve::drawPie(QPainter *painter, const QwtScaleMap &, const QwtScaleMap &, int from,
-                          int to) const
+void QwtPieCurve::drawPie(QPainter *painter, const QwtScaleMap &, const QwtScaleMap &,
+                          const QRectF &canvasRect, int from, int to) const
 {
-    // This has to be synced with Graph::plotPie() for now... until we have a clean solution.
-    QRect canvas_rect = plot()->plotLayout()->canvasRect();
-    int radius = 0.4 * qMin(canvas_rect.width(), canvas_rect.height());
+    QRect canvas_rect = canvasRect.isValid() ? canvasRect.toRect()
+                                             : plot()->plotLayout()->canvasRect().toRect();
+    int radius = int(0.4 * qMin(canvas_rect.width(), canvas_rect.height()));
 
     QRect pieRect;
     pieRect.setX(canvas_rect.center().x() - radius);
@@ -79,6 +80,8 @@ void QwtPieCurve::drawPie(QPainter *painter, const QwtScaleMap &, const QwtScale
         const double yi = y(i);
         sum += yi;
     }
+    if (sum == 0.0)
+        return;
 
     int angle = (int)(5760 * 0.75);
     painter->save();
@@ -97,7 +100,8 @@ void QwtPieCurve::drawPie(QPainter *painter, const QwtScaleMap &, const QwtScale
 
 QColor QwtPieCurve::color(int i) const
 {
-    int index = (d_first_color + i) % ColorButton::colors_count;
+    int index = ((d_first_color + i) % ColorButton::colors_count + ColorButton::colors_count)
+            % ColorButton::colors_count;
     return ColorButton::color(index);
 }
 

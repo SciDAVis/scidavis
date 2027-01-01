@@ -26,23 +26,30 @@
  *   Boston, MA  02110-1301  USA                                           *
  *                                                                         *
  ***************************************************************************/
+#include "ApplicationWindow.h"
+#include <QMdiArea>
+#include <QStyleFactory>
+#include <QStyle>
 #include <QVector>
 #include <QWidgetList>
 #include <QPrinter>
-#include <QPrintDialog>
+#include "PrinterChoice.h"
 #include <QDateTime>
 #include <QApplication>
 #include <QMessageBox>
 #include <QBitmap>
 #include <QImageWriter>
+#include <QFileInfo>
 #include <QPainter>
 #include <QPicture>
 #include <QClipboard>
 #include <QMouseEvent>
 
-#if QT_VERSION >= 0x040300
 #include <QSvgGenerator>
-#endif
+#include "PgfplotsExport.h"
+#include <QSvgRenderer>
+#include <QBuffer>
+#include <QPdfWriter>
 
 #include <qwt_plot.h>
 #include <qwt_plot_canvas.h>
@@ -89,8 +96,12 @@ MultiLayer::MultiLayer(const QString &label, QWidget *parent, const QString name
     if (name.isEmpty())
         setObjectName("multilayer plot");
 
+    // The plot is "paper": keep it light (dark text on white) even in the dark UI theme,
+    // otherwise axis labels take the light window-text colour and vanish on the white canvas.
+    setPalette(paperPalette());
+
     QDateTime dt = QDateTime::currentDateTime();
-    setBirthDate(QLocale().toString(dt));
+    setBirthDate(ApplicationWindow::localizedDateTime(dt));
 
     graphs = 0;
     cols = 1;
@@ -130,7 +141,7 @@ MultiLayer::MultiLayer(const QString &label, QWidget *parent, const QString name
     d_main_widget->setLayout(layout);
     layout->addLayout(hbox);
     layout->addWidget(canvas, 1);
-    layout->setMargin(0);
+    layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
     this->setWidget(d_main_widget);
 
@@ -232,8 +243,37 @@ void MultiLayer::contextMenuEvent(QContextMenuEvent *e)
     e->accept();
 }
 
+QSize MultiLayer::holdLayers()
+{
+    d_hold_layers = true;
+    return canvas->size();
+}
+
+void MultiLayer::releaseLayers(const QSize &size)
+{
+    auto layOut = [this]() {
+        for (QWidget *w : { static_cast<QWidget *>(this), widget() })
+            if (w && w->layout())
+                w->layout()->activate();
+    };
+    layOut();
+    const bool own = !isMaximized() && !isMinimized() && !isFullScreen() && mdiArea()
+            && mdiArea()->viewMode() != QMdiArea::TabbedView;
+    if (own && canvas->size() != size) {
+        resize(this->size() + size - canvas->size());
+        layOut();
+    }
+    d_hold_layers = false;
+    if (canvas->size() != size && !size.isEmpty()) // a maximized window or a tab
+        resizeLayers(canvas->size(), size, false, false);
+}
+
 void MultiLayer::resizeLayers(const QResizeEvent *re)
 {
+    if (d_hold_layers) {
+        lastSize = re->size();
+        return;
+    }
     QSize oldSize = re->oldSize();
     QSize size = re->size();
 
@@ -249,10 +289,13 @@ void MultiLayer::resizeLayers(const QResizeEvent *re)
         }
     }
 
-    resizeLayers(size, oldSize, false);
+    // the size of a tab is that of the program: to show it is not a change of the project
+    resizeLayers(size, oldSize, false,
+                 mdiArea() && mdiArea()->viewMode() != QMdiArea::TabbedView);
 }
 
-void MultiLayer::resizeLayers(const QSize &size, const QSize &oldSize, bool scaleFonts)
+void MultiLayer::resizeLayers(const QSize &size, const QSize &oldSize, bool scaleFonts,
+                              bool modified)
 {
     QApplication::setOverrideCursor(Qt::WaitCursor);
 
@@ -276,7 +319,8 @@ void MultiLayer::resizeLayers(const QSize &size, const QSize &oldSize, bool scal
     }
 
     lastSize = size;
-    emit modifiedPlot();
+    if (modified)
+        emit modifiedPlot();
     emit resizedWindow(this);
     QApplication::restoreOverrideCursor();
 }
@@ -307,6 +351,9 @@ void MultiLayer::confirmRemoveLayer()
 
 void MultiLayer::removeLayer()
 {
+    if (!active_graph)
+        return;
+
     // remove corresponding button
     LayerButton *btn = 0;
     int i;
@@ -315,6 +362,7 @@ void MultiLayer::removeLayer()
         if (btn->isChecked()) {
             buttonsList.removeAll(btn);
             btn->close();
+            btn->deleteLater();
             break;
         }
     }
@@ -356,6 +404,8 @@ void MultiLayer::removeLayer()
 
 void MultiLayer::setGraphGeometry(int x, int y, int w, int h)
 {
+    if (!active_graph) // the last layer was removed
+        return;
     if (active_graph->pos() == QPoint(x, y) && active_graph->size() == QSize(w, h))
         return;
 
@@ -386,37 +436,41 @@ QSize MultiLayer::arrangeLayers(bool userSize)
         Graph *gr = (Graph *)graphsList.at(i);
         QwtPlot *plot = gr->plotWidget();
         QwtPlotLayout *plotLayout = plot->plotLayout();
-        QRect cRect = plotLayout->canvasRect();
-        double ch = (double)cRect.height();
-        double cw = (double)cRect.width();
+        QRect cRect = plotLayout->canvasRect().toRect();
+        if (cRect.isEmpty()) { // a new layer that was not shown yet: 0/0 below put it nowhere
+            plot->updateLayout();
+            cRect = plotLayout->canvasRect().toRect();
+        }
+        double ch = qMax(1, cRect.height());
+        double cw = qMax(1, cRect.width());
 
-        QRect tRect = plotLayout->titleRect();
+        QRect tRect = plotLayout->titleRect().toRect();
         QwtScaleWidget *scale = (QwtScaleWidget *)plot->axisWidget(QwtPlot::xTop);
 
         int topHeight = 0;
         if (!tRect.isNull())
             topHeight += tRect.height() + plotLayout->spacing();
         if (scale) {
-            QRect sRect = plotLayout->scaleRect(QwtPlot::xTop);
+            QRect sRect = plotLayout->scaleRect(QwtPlot::xTop).toRect();
             topHeight += sRect.height();
         }
         gsl_vector_set(xTopR, i, double(topHeight) / ch);
 
         scale = (QwtScaleWidget *)plot->axisWidget(QwtPlot::xBottom);
         if (scale) {
-            QRect sRect = plotLayout->scaleRect(QwtPlot::xBottom);
+            QRect sRect = plotLayout->scaleRect(QwtPlot::xBottom).toRect();
             gsl_vector_set(xBottomR, i, double(sRect.height()) / ch);
         }
 
         scale = (QwtScaleWidget *)plot->axisWidget(QwtPlot::yLeft);
         if (scale) {
-            QRect sRect = plotLayout->scaleRect(QwtPlot::yLeft);
+            QRect sRect = plotLayout->scaleRect(QwtPlot::yLeft).toRect();
             gsl_vector_set(yLeftR, i, double(sRect.width()) / cw);
         }
 
         scale = (QwtScaleWidget *)plot->axisWidget(QwtPlot::yRight);
         if (scale) {
-            QRect sRect = plotLayout->scaleRect(QwtPlot::yRight);
+            QRect sRect = plotLayout->scaleRect(QwtPlot::yRight).toRect();
             gsl_vector_set(yRightR, i, double(sRect.width()) / cw);
         }
 
@@ -634,19 +688,17 @@ void MultiLayer::exportToFile(const QString &fileName)
         return;
     }
 
-    if (fileName.contains(".eps") || fileName.contains(".pdf") || fileName.contains(".ps")) {
+    const QString end = QFileInfo(fileName).suffix().toLower(); // not what is in the middle: a.pdf.png
+    if (end == "eps" || end == "pdf" || end == "ps") {
         exportVector(fileName);
         return;
-    } else if (fileName.contains(".svg")) {
+    } else if (end == "svg") {
         exportSVG(fileName);
         return;
     } else {
-        QList<QByteArray> list = QImageWriter::supportedImageFormats();
-        for (int i = 0; i < list.count(); i++) {
-            if (fileName.contains("." + list[i].toLower())) {
-                exportImage(fileName);
-                return;
-            }
+        if (QImageWriter::supportedImageFormats().contains(end.toLatin1())) {
+            exportImage(fileName);
+            return;
         }
         QMessageBox::critical(this, tr("Error"), tr("File format not handled, operation aborted!"));
     }
@@ -677,15 +729,12 @@ void MultiLayer::exportVector(const QString &fileName, int, bool color, bool kee
     printer.setCreator("SciDAVis");
     printer.setFullPage(true);
     printer.setOutputFileName(fileName);
-    if (fileName.contains(".eps")) {
-#if QT_VERSION >= 0x050000
+    if (fileName.endsWith(".eps", Qt::CaseInsensitive)
+        || fileName.endsWith(".ps", Qt::CaseInsensitive)) {
         QMessageBox::warning(this, tr("Warning"),
                              tr("Output in postscript format is not available for Qt5, using PDF"));
         printer.setOutputFormat(QPrinter::PdfFormat);
         printer.setOutputFileName(fileName + ".pdf");
-#else
-        printer.setOutputFormat(QPrinter::PostScriptFormat);
-#endif
     }
 
     if (color)
@@ -703,19 +752,97 @@ void MultiLayer::exportVector(const QString &fileName, int, bool color, bool kee
     exportPainter(printer, keepAspect);
 }
 
+void MultiLayer::exportFigure(const QString &fileName, double widthMm, double heightMm,
+                              bool color)
+{
+    if (fileName.isEmpty() || graphsList.isEmpty() || widthMm <= 0)
+        return;
+    const QSize old = canvas->size();
+    if (old.width() <= 0 || old.height() <= 0)
+        return;
+    const double tw = widthMm / 25.4 * 96.0;
+    const double th = heightMm > 0 ? heightMm / 25.4 * 96.0 : tw * old.height() / old.width();
+    const QSize target(qRound(tw), qRound(th));
+
+    // remember the layers so they can be put back exactly
+    QList<QRect> geom;
+    for (int i = 0; i < graphsList.count(); i++)
+        geom << static_cast<Graph *>(graphsList.at(i))->geometry();
+    const QSize oldLast = lastSize;
+
+    const bool blocked = blockSignals(true); // do not mark the project as modified
+    // layers rescale their fonts when resized: not here, the point is to keep the real text size
+    QList<bool> autoFonts, ignoreResizes;
+    for (int i = 0; i < graphsList.count(); i++) {
+        Graph *gr = static_cast<Graph *>(graphsList.at(i));
+        autoFonts << gr->autoscaleFonts();
+        ignoreResizes << gr->ignoresResizeEvents();
+        gr->setAutoscaleFonts(false);
+        gr->setIgnoreResizeEvents(false);
+    }
+    resizeLayers(target, old, false);
+
+    // Always draw through the SVG engine (text, lines and symbols keep their real size there);
+    // a PDF is the same drawing replayed, still as vectors, onto a page of exactly widthMm.
+    const bool svg = fileName.endsWith(".svg", Qt::CaseInsensitive);
+    QBuffer svgData;
+    svgData.open(QIODevice::WriteOnly);
+    {
+        QSvgGenerator generator;
+        if (svg)
+            generator.setFileName(fileName);
+        else
+            generator.setOutputDevice(&svgData);
+        generator.setSize(target);
+        generator.setViewBox(QRect(QPoint(0, 0), target));
+        generator.setResolution(96);
+        generator.setTitle(this->name());
+        exportPainter(generator, false, QRect(QPoint(0, 0), target));
+    }
+    if (!svg) {
+        svgData.close();
+        QSvgRenderer renderer(svgData.data());
+        QPdfWriter pdf(fileName);
+        pdf.setCreator("SciDAVis");
+        pdf.setTitle(this->name());
+        pdf.setResolution(1200);
+        pdf.setPageSize(QPageSize(QSizeF(widthMm, th * 25.4 / 96.0), QPageSize::Millimeter));
+        pdf.setPageMargins(QMarginsF(0, 0, 0, 0));
+        QPainter painter(&pdf);
+        if (!color) {
+            // no grayscale mode in QPdfWriter: the colours stay
+        }
+        renderer.render(&painter, QRectF(0, 0, pdf.width(), pdf.height()));
+        painter.end();
+    }
+
+    for (int i = 0; i < graphsList.count(); i++) {
+        Graph *gr = static_cast<Graph *>(graphsList.at(i));
+        gr->setGeometry(geom[i]);
+        gr->plotWidget()->resize(geom[i].size());
+        gr->setAutoscaleFonts(autoFonts[i]);
+        gr->setIgnoreResizeEvents(ignoreResizes[i]);
+    }
+    lastSize = oldLast;
+    blockSignals(blocked);
+}
+
+void MultiLayer::exportPgfplots(const QString &fileName)
+{
+    QString err;
+    if (!active_graph || !PgfplotsExport::write(active_graph, fileName, &err))
+        QMessageBox::critical(this, tr("Export Error"), err.isEmpty() ? tr("No layer") : err);
+}
+
 void MultiLayer::exportSVG(const QString &fname)
 {
-#if QT_VERSION >= 0x040300
     QSvgGenerator generator;
     generator.setFileName(fname);
-#if QT_VERSION >= 0x040500
     generator.setSize(canvas->size());
     generator.setViewBox(QRect(QPoint(0, 0), generator.size()));
     generator.setResolution(96); // FIXME hardcored
     generator.setTitle(this->name());
-#endif
     exportPainter(generator);
-#endif
 }
 
 void MultiLayer::exportPainter(QPaintDevice &paintDevice, bool keepAspect, QRect rect)
@@ -739,7 +866,17 @@ void MultiLayer::exportPainter(QPainter &painter, bool keepAspect, QRect rect, Q
     painter.scale((double)size.width() / (double)rect.width(),
                   (double)size.height() / (double)rect.height());
 
-    painter.fillRect(rect, widget()->palette().brush(backgroundRole()));
+    // the page is white; layers that all have one background get it too, without a white border
+    QColor page;
+    for (int i = 0; i < (int)graphsList.count(); i++) {
+        const QColor c = ((Graph *)graphsList.at(i))->plotWidget()->paletteBackgroundColor();
+        if (c.alpha() < 255 || (i > 0 && c != page)) {
+            page = QColor();
+            break;
+        }
+        page = c;
+    }
+    painter.fillRect(rect, page.isValid() ? QBrush(page) : widget()->palette().brush(backgroundRole()));
 
     for (int i = 0; i < (int)graphsList.count(); i++) {
         Graph *gr = (Graph *)graphsList.at(i);
@@ -778,8 +915,7 @@ void MultiLayer::print()
     else
         printer.setPageOrientation(QPageLayout::Landscape);
 
-    QPrintDialog printDialog(&printer);
-    if (printDialog.exec() == QDialog::Accepted) {
+    if (choosePrinter(printer, this)) {
         QPainter paint(&printer);
         printAllLayers(&paint);
         paint.end();
@@ -806,7 +942,7 @@ void MultiLayer::printAllLayers(QPainter *painter)
             cr.moveTo(QPoint(margin + int(cr.x() * scaleFactorX),
                              margin + int(cr.y() * scaleFactorY)));
             cr.setWidth(int(cr.width() * scaleFactorX));
-            cr.setHeight(int(cr.height() * scaleFactorX));
+            cr.setHeight(int(cr.height() * scaleFactorY));
         }
 
         for (int i = 0; i < (int)graphsList.count(); i++) {
@@ -944,6 +1080,12 @@ void MultiLayer::addTextLayer(const QPoint &pos)
     emit modifiedPlot();
 }
 
+MultiLayer::~MultiLayer()
+{
+    if (addTextOn) // the graph was closed before the place of the text was chosen
+        QApplication::restoreOverrideCursor();
+}
+
 bool MultiLayer::eventFilter(QObject *object, QEvent *e)
 {
     if (e->type() == QEvent::MouseButtonPress && object == (QObject *)canvas) {
@@ -960,6 +1102,9 @@ bool MultiLayer::eventFilter(QObject *object, QEvent *e)
 
 void MultiLayer::keyPressEvent(QKeyEvent *e)
 {
+    if (graphsList.isEmpty() && (e->key() == Qt::Key_F12 || e->key() == Qt::Key_F10))
+        return;
+
     if (e->key() == Qt::Key_F12) {
         if (d_layers_selector)
             delete d_layers_selector;
@@ -999,13 +1144,11 @@ void MultiLayer::wheelEvent(QWheelEvent *e)
     QSize intSize;
     Graph *resize_graph = 0;
     // Get the position of the mouse
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
-    int xMouse = e->position().x();
-    int yMouse = e->position().y();
-#else
-    int xMouse = e->x();
-    int yMouse = e->y();
-#endif
+    const QPointF mouse = canvas->mapFrom(this, e->position()); // below the buttons of the layers
+    int xMouse = mouse.x();
+    int yMouse = mouse.y();
+    // with Alt pressed Qt gives the turn of the wheel as a horizontal one
+    const int turn = e->angleDelta().y() ? e->angleDelta().y() : e->angleDelta().x();
     for (int i = 0; i < (int)graphsList.count(); i++) {
         Graph *gr = (Graph *)graphsList.at(i);
         intSize = gr->plotWidget()->size();
@@ -1023,31 +1166,32 @@ void MultiLayer::wheelEvent(QWheelEvent *e)
         intSize = resize_graph->plotWidget()->size();
         // If Alt is pressed then change the width
         if (e->modifiers() == Qt::AltModifier) {
-            if (e->angleDelta().y() > 0) {
+            if (turn > 0) {
                 intSize.rwidth() += 5;
-            } else if (e->angleDelta().y() < 0) {
+            } else if (turn < 0) {
                 intSize.rwidth() -= 5;
             }
         }
         // If Ctrl is pressed then changed the height
         else if (e->modifiers() == Qt::ControlModifier) {
-            if (e->angleDelta().y() > 0) {
+            if (turn > 0) {
                 intSize.rheight() += 5;
-            } else if (e->angleDelta().y() < 0) {
+            } else if (turn < 0) {
                 intSize.rheight() -= 5;
             }
         }
         // If Shift is pressed then resize
         else if (e->modifiers() == Qt::ShiftModifier) {
-            if (e->angleDelta().y() > 0) {
+            if (turn > 0) {
                 intSize.rwidth() += 5;
                 intSize.rheight() += 5;
-            } else if (e->angleDelta().y() < 0) {
+            } else if (turn < 0) {
                 intSize.rwidth() -= 5;
                 intSize.rheight() -= 5;
             }
         }
 
+        intSize = intSize.expandedTo(QSize(20, 20));
         aux = resize_graph->pos();
         resize_graph->setGeometry(QRect(QPoint(aux.x(), aux.y()), intSize));
         resize_graph->plotWidget()->resize(intSize);
@@ -1245,6 +1389,7 @@ void MultiLayer::copy(ApplicationWindow *parent, MultiLayer *ml)
     setSpacing(ml->rowsSpacing(), ml->colsSpacing());
     setAlignement(ml->horizontalAlignement(), ml->verticalAlignement());
     setMargins(ml->leftMargin(), ml->rightMargin(), ml->topMargin(), ml->bottomMargin());
+    setLayerCanvasSize(ml->l_canvas_width, ml->l_canvas_height);
 
     QWidgetList graphsList = ml->graphPtrs();
     for (int i = 0; i < graphsList.count(); i++) {

@@ -36,7 +36,7 @@ public:
 
     void copy(const QwtHistogram *h);
 
-    QwtDoubleRect boundingRect() const;
+    QRectF boundingRect() const;
 
     void setBinning(bool autoBin, double size, double begin, double end);
     bool autoBinning() { return d_autoBin; };
@@ -53,11 +53,10 @@ public:
     double maximum() { return d_max; };
 
 private:
-    void draw(QPainter *painter, const QwtScaleMap &xMap, const QwtScaleMap &yMap, int from,
-              int to) const;
+    void drawSeries(QPainter *painter, const QwtScaleMap &xMap, const QwtScaleMap &yMap, const QRectF &canvasRect, int from, int to) const override;
 
     bool d_autoBin;
-    double d_bin_size, d_begin, d_end;
+    double d_bin_size = 1.0, d_begin = 0.0, d_end = 0.0;
 
     //! Variables storing statistical information
     double d_mean, d_standard_deviation, d_min, d_max;

@@ -95,20 +95,22 @@ class value:
 		else:
 			return value(self.val*float(o),self.var*float(o)**2, False)
 	def __rmul__(self,o): return self.__mul__(o)
-	def __div__(self,o):
+	def __truediv__(self,o):
 		if o.__class__==value:
 			return value(self.val/o.val, self.var/o.val**2+o.var*self.val**2/o.val**4, False)
 		else:
 			return value(self.val/float(o), self.var/float(o)**2, False)
-	def __rdiv__(self,o):
+	__div__ = __truediv__
+	def __rtruediv__(self,o):
 		return value(float(o)/self.val, self.var*float(o)**2/self.val**4, False)
+	__rdiv__ = __rtruediv__
 	def __pow__(self,o):
 		if o.__class__==value:
-			return value(self.val**o.val, self.var*o.val**2*self.val**(2*(o.val-1))+o.var*math.ln(self.val)*self.val**o.val, False)
+			return value(self.val**o.val, self.var*o.val**2*self.val**(2*(o.val-1))+o.var*(math.log(self.val)*self.val**o.val)**2, False)
 		else:
 			return value(self.val**float(o), self.var*float(o)**2*self.val**(2*(float(o)-1)), False)
 	def __rpow__(self,o):
-		return value(float(o)**self.val, self.var*math.ln(o)*float(o)**self.val, False)
+		return value(float(o)**self.val, self.var*(math.log(o)*float(o)**self.val)**2, False)
 	
 	# comparison protocol
 	def __lt__(self,o):
@@ -215,30 +217,32 @@ def exportTableToTeX(t, filename=None):
 		Export table as TeX-tabular to filename. If filename==None, popup a file selection dialog.
 	"""
 	if (scidavis.app.qtVersion() >= 0x050000):
-		from PyQt5.QtWidgets import QFileDialog
+		from PyQt6.QtWidgets import QFileDialog
 	else:
 		from PyQt4.QtGui import QFileDialog
 	if not filename:
-		filename=QFileDialog.getSaveFileName(scidavis.app,"SciDAVis - Export TeX table","","All files *;;TeX documents (*.tex *.TEX);;");
-	f=open(filename,'w')
-	f.write('\\begin{tabular}{|' + 'c|'*t.numCols() + '}\\hline\n')
-	for col in range(1,t.numCols()):
-		f.write(t.colName(col) + ' & ')
-	f.write(t.colName(t.numCols()) + ' \\\\\\hline\n')
-	for row in range(1,t.numRows()+1):
-		val = False
-		for col in range(1,t.numCols()+1):
-			if t.text(col,row) != "": val = True
-		if val:
-			for col in range(1,t.numCols()):
-				f.write(t.text(col,row) + ' & ')
-			f.write(t.text(t.numCols(),row) + ' \\\\\n')
-	f.write('\\hline\n\\end{tabular}\n')
-	f.close()
+		res = QFileDialog.getSaveFileName(scidavis.app,"SciDAVis - Export TeX table","","All files *;;TeX documents (*.tex *.TEX);;")
+		filename = res[0] if isinstance(res, tuple) else res
+		if not filename:
+			return
+	with open(filename, 'w', encoding='utf-8') as f:
+		f.write('\\begin{tabular}{|' + 'c|'*t.numCols() + '}\\hline\n')
+		for col in range(1,t.numCols()):
+			f.write(t.colName(col) + ' & ')
+		f.write(t.colName(t.numCols()) + ' \\\\\\hline\n')
+		for row in range(1,t.numRows()+1):
+			val = False
+			for col in range(1,t.numCols()+1):
+				if t.text(col,row) != "": val = True
+			if val:
+				for col in range(1,t.numCols()):
+					f.write(t.text(col,row) + ' & ')
+				f.write(t.text(t.numCols(),row) + ' \\\\\n')
+		f.write('\\hline\n\\end{tabular}\n')
 
 def exportAllTablesToTeX(folder, dir, recurs=True):
 	for w in folder.windows():
-		if w.isA("Table"): exportTableToTeX(w, dir+w.name()+".tex")
+		if w.inherits("Table"): exportTableToTeX(w, dir+w.name()+".tex")
 	if recurs:
 		for f in folder.folders():
 			exportAllTablesToTeX(f, dir, True)

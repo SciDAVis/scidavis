@@ -1,0 +1,19 @@
+{
+  "id": "batchfit",
+  "name": "Batch fit of files",
+  "version": "1.0.0",
+  "scidavis": "3.5",
+  "author": "SciDAVis project",
+  "license": "GPL-2.0-or-later",
+  "module": "batchfit_plugin",
+  "description": "Fits the same function to many text files and collects the parameters in one table",
+  "actions": [
+    {
+      "id": "open",
+      "menu": "analysis",
+      "call": "show",
+      "text": "Batch fit of files...",
+      "tooltip": "Fits the same function to many text files and collects the parameters in one table"
+    }
+  ]
+}

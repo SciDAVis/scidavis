@@ -31,6 +31,7 @@
 #ifndef APPLICATION_H
 #define APPLICATION_H
 
+#include <QPointer>
 #include <QMainWindow>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
@@ -47,16 +48,19 @@
 #include <QDockWidget>
 #include <QMdiArea>
 #include <QSettings>
+#include <QSet>
 
 #ifdef _MSC_VER
 #define NOMINMAX
 #endif
 #include "Folder.h"
+#include "PluginManager.h"
 #include "Table.h"
 #include "ScriptingEnv.h"
 #include "Script.h"
 #include "SciDAVisObject.h"
 
+class PlotPropertyPanel;
 class QPixmap;
 class QCloseEvent;
 class QDropEvent;
@@ -82,6 +86,7 @@ class ScalePicker;
 class Graph3D;
 class Note;
 class MultiLayer;
+class ImageExportDialog;
 class FunctionDialog;
 class Plot3DDialog;
 class MyWidget;
@@ -131,7 +136,10 @@ class AxesDialog;
 class ApplicationWindow : public SciDAVisObject<QMainWindow>, public scripted
 {
     Q_OBJECT
+    //! Path of the project file ("untitled" before the first save); read by the Python plugins.
+    Q_PROPERTY(QString projectFile READ projectFile)
 public:
+    QString projectFile() const { return projectname; }
     ApplicationWindow();
     ApplicationWindow(const QStringList &l);
     ~ApplicationWindow();
@@ -146,8 +154,27 @@ public:
 #ifdef SCRIPTING_CONSOLE
     QDockWidget consoleWindow;
     QTextEdit console;
+    class QLineEdit *consoleInput = nullptr;
+    QStringList consoleHistory;
+    int consoleHistoryPos = 0;
+    QPointer<Script> consoleScript; //!< one script object so variables survive between lines
 #endif
     QMdiArea d_workspace;
+    bool d_started = false; // set once the start-up is over (see currentWindow())
+    //! Make w the active window of the workspace, whatever Qt remembers about it
+    void makeActive(QMdiSubWindow *w);
+    //! In tabs: its tab is the current one and it fills the work area
+    void selectTabOf(QMdiSubWindow *w);
+    //! The line of the window in the list of the explorer
+    void markInList(QMdiSubWindow *w);
+    QPointer<QMdiSubWindow> d_marked;
+    //! Show the window of a project when it is painted: no white frame
+    void showPainted(bool maximized);
+    //! Close this window when the one that takes its place is on the screen
+    void closeAfter(ApplicationWindow *next);
+    bool isCurrentFile(const QString &fn) const;
+    bool d_changingFolder = false; //!< windows are shown and hidden by changeFolder()
+    QMdiSubWindow *currentWindow() const;
     QToolBar *file_tools, *graph_tools, *table_tools, *plot_tools, *graph_3D_tools, *edit_tools,
             *matrix_plot_tools;
     FolderListView lv;
@@ -166,6 +193,8 @@ public:
 
     bool batchMode() const { return m_batch; } ///< running a python batch script
     static QSettings &getSettings();
+    //! A date and time in the language of the program (month and day names included)
+    static QString localizedDateTime(const QDateTime &dt);
 
     // propagates locale changed notification to all widgets
     // better to have it protected, but it is need to be called
@@ -216,13 +245,15 @@ public slots:
                                   bool execute = false);
 
     QList<MyWidget *> windowsList();
+    //! The look of a new graph (Preferences > 2D Plots) as JSON, with the fields of plugins/figstyle
+    QString defaultGraphStyle() const;
     void updateWindowLists(MyWidget *w);
     /*!
       Arranges all the visible project windows in a cascade pattern.
     */
     void cascade();
 
-    void saveProjectAs();
+    bool saveProjectAs();
     bool saveProject();
 
     //! Set the project status to modifed
@@ -240,6 +271,14 @@ public slots:
     void applyUserSettings();
     void setSaveSettings(bool autoSaving, int min);
     void changeAppStyle(const QString &s);
+    void applyTheme();
+    void applyTabbedWindows(bool on);
+    //! A Jupyter notebook as a new Python note of this project (null: cannot be read)
+    Note *openNotebook(const QString &fn);
+    //! Ctrl+Shift+P and its entries; saved in the settings
+    void setCommandPaletteEnabled(bool on);
+    static bool commandPaletteEnabled();
+    void applyTabBarStyle();
     void changeAppFont(const QFont &f);
     void updateAppFonts();
     void setAppColors(const QColor &wc, const QColor &pc, const QColor &tpc);
@@ -384,7 +423,12 @@ public slots:
      * \param text tab/newline - seperated initial content; may be empty
      */
     Table *newHiddenTable(const QString &name, const QString &label, QList<Column *> columns);
+    //! The table called name, or the one a column title "<table>_<column>" belongs to
     Table *table(const QString &name);
+    //! The "<table>" part of a column title "<table>_<column>" (also when the table name has underscores)
+    QString tableNameOf(const QString &columnTitle);
+    //! The title of a loaded curve with its table name replaced, if that table was renamed on loading
+    QString renamedColumnTitle(const QString &columnTitle) const;
     Table *convertMatrixToTable();
     QList<MyWidget *> *tableList();
 
@@ -435,6 +479,9 @@ public slots:
     //@{
     void exportLayer();
     void exportGraph();
+    void exportPgfplots();  //!< active layer -> standalone pgfplots .tex + data tables
+    void exportGnuplot();   //!< active layer -> .plt + .dat
+    void openInGnuplot();   //!< active layer -> gnuplot window
     void exportAllGraphs();
     void exportPDF();
     void print();
@@ -533,12 +580,23 @@ public slots:
     //! \name Reading from a Project File
     //@{
     Matrix *openMatrix(ApplicationWindow *app, const QStringList &flist);
-    Table *openTable(ApplicationWindow *app, QTextStream &stream);
-    TableStatistics *openTableStatistics(const QStringList &flist);
+    //! statistics: the line <StatisticsOf> before the table, if there was one
+    Table *openTable(ApplicationWindow *app, QTextStream &stream, const QString &statistics = QString());
+    TableStatistics *openTableStatistics(const QStringList &flist, Table *base);
+    //! Statistics find their tables when all tables of the project are open: the table may be in a later folder
+    void attachStatistics();
+    void connectStatistics(Table *base);
     Graph3D *openSurfacePlot(ApplicationWindow *app, const QStringList &lst);
     Graph *openGraph(ApplicationWindow *app, MultiLayer *plot, const QStringList &list);
 
     void openRecentProject();
+    void openRecentData();
+    void clearRecentData();
+    void updateRecentDataList();
+    void addRecentData(const QStringList &files);
+    void openLastProject(); // at startup, if "reopen last project" is on
+    void clearRecentProjects();
+    void setReopenLastProject(bool on);
     //@}
 
     //! \name Initialization
@@ -557,6 +615,9 @@ public slots:
     void customToolBars(MyWidget *w);
     void customMenu(MyWidget *w);
     void windowActivated(QMdiSubWindow *w);
+    void menusWithoutWindow();
+    //! "SciDAVis - project [folder of the active file]"
+    void updateMainTitle();
     //@}
 
     //! \name Table Tools
@@ -661,7 +722,7 @@ public slots:
     {
         auto m = showCurveContextMenuImpl(curveKey);
         if (m)
-            m->exec(QCursor::pos());
+            m->exec(QCursor::pos()), m->deleteLater();
     }
     void showCurvePlotDialog();
     void showCurveWorksheet();
@@ -684,7 +745,7 @@ public slots:
     {
         auto m = showMarkerPopupMenuImpl();
         if (m)
-            m->exec(QCursor::pos());
+            m->exec(QCursor::pos()), m->deleteLater();
     }
     void showPlotWizard();
     void showFitPolynomDialog();
@@ -767,7 +828,11 @@ public slots:
 
 #ifdef SEARCH_FOR_UPDATES
     //!  connected to the finished(QNetworkReply*) signal of the http object
-    void receivedVersionFile(QNetworkReply *);
+    void updateFound(const QString &tag, const QString &url, const QString &notes,
+                     const QString &expectedSha256 = QString(), bool silent = false);
+    void installUpdate(const QString &url, const QString &tag,
+                       const QString &expectedSha256 = QString());
+    void applyUpdate(const QString &zip);
     //!  called when the user presses the actionCheckUpdates
     void searchForUpdates();
 #endif
@@ -787,6 +852,8 @@ public slots:
     void createLanguagesList();
     void switchToLanguage(int param);
     void switchToLanguage(const QString &locale);
+    //! Loads the translation of Qt's own strings
+    void loadQtTranslation(const QString &language);
 
     bool alreadyUsedName(const QString &label);
     bool projectHas2DPlots();
@@ -803,6 +870,7 @@ public slots:
     //@{
     //! Creates a new empty note window
     Note *newNote(const QString &caption = QString());
+    Note *newTypedNote(const QString &base, const QString &ext);
     Note *openNote(ApplicationWindow *app, const QStringList &flist);
     void initNote(Note *m, const QString &caption);
     void saveNoteAs();
@@ -816,6 +884,8 @@ public slots:
     void addFolder();
     //! Deletes the current folder
     void deleteFolder();
+    //! Ask, delete the folder and open its parent
+    void deleteFolderOfMenu(Folder *f);
 
     //! Ask confirmation from user, deletes the folder f if user confirms and returns true, otherwise returns false;
     bool deleteFolder(Folder *f);
@@ -847,7 +917,7 @@ public slots:
     void showFolderPopupMenu(const QPoint &p, bool fromFolders = true);
 
     //!  starts renaming the selected folder by creating a built-in text editor
-    void startRenameFolder();
+    void startRenameFolder(Folder *f);
 
     //  //!  starts renaming the selected folder by creating a built-in text editor
     void startRenameFolder(QTreeWidgetItem *item, int);
@@ -865,10 +935,10 @@ public slots:
     void hideFolderWindows(Folder *f);
 
     //!  pops up folder information
-    void folderProperties();
+    void folderProperties(Folder *f);
 
     //!  pops up information about the selected window item
-    void windowProperties();
+    void windowProperties(MyWidget *w);
 
     //!  pops up information about the current project
     void projectProperties();
@@ -879,7 +949,7 @@ public slots:
     void appendProject(const QString &file_name);
     void saveAsProject();
     void saveFolderAsProject(Folder *f);
-    void saveFolder(Folder *folder, const QString &fn);
+    bool saveFolder(Folder *folder, const QString &fn);
     void rawSaveFolder(Folder *folder, QIODevice *device);
 
     //!  adds a folder list item to the list view "lv"
@@ -924,6 +994,23 @@ public slots:
     void restartScriptingEnv();
     //! print to scripting console (if available) or to stdout
     void scriptPrint(const QString &text);
+    //! run the line typed in the console prompt in the current scripting language
+    void runConsoleLine();
+    //! Run code of a note in the console of a plugin, as if typed there
+    void sendCodeToConsole(const QString &code);
+    //! Run code of a note in the kernel of the console, without showing the console
+    void runNoteInConsole(int id, const QString &code);
+    // called by the plugin that runs it
+    void noteRunOutput(int id, const QString &text);
+    void noteRunFinished(int id, bool ok);
+    //! Lines of the sub-windows of plugins in the explorer
+    void syncPluginItems();
+
+protected:
+    bool eventFilter(QObject *obj, QEvent *e) override;
+    bool inTabFix = false;
+
+public slots:
     //! switches to the given scripting language; if this is the same as the current one and force is true, restart it
     bool setScriptingLang(const QString &lang, bool force = false, bool batch = false);
     void setScriptingLangForBatch(const QString &lang) { setScriptingLang(lang, false, true); }
@@ -931,6 +1018,14 @@ public slots:
 
 signals:
     void modified();
+
+private:
+    //! The format of a file to export: its suffix, or the one of the filter, which is then added to
+    //! the name. Empty if the file with the new name exists and must stay.
+    QString completeFileName(QString &fileName, const QString &filter);
+    //! Writes a graph, one layer or a 3D plot with the options of the export dialog.
+    bool writeGraphFile(MultiLayer *plot, Graph *layer, Graph3D *plot3D, const QString &fileName,
+                        const QString &format, ImageExportDialog *options);
 
 private slots:
     void showHelp();
@@ -948,6 +1043,8 @@ public:
     bool d_export_color;
     //! Default paper orientation for image exports.
     int d_export_orientation;
+    bool d_export_figure = false;   //!< export dialog: journal figure size mode
+    double d_export_figure_w = 85.0, d_export_figure_h = 0.0; // mm (h 0 = from window aspect)
     //! Locale used to specify the decimal separators in imported ASCII files
     QLocale d_ASCII_import_locale;
     //! Last selected filter in import ASCII dialog
@@ -999,6 +1096,11 @@ public:
 
     QColor workspaceColor, panelsColor, panelsTextColor;
     QString appStyle, workingDir;
+    int appTheme = 0; // 0 = light, 1 = dark
+    bool tabsOnTop = false;     // tab bar above the windows instead of below
+    bool fixedWidthTabs = true; // equal-width tabs with a close button
+    bool reopenLastProject = false;
+    bool tabbedWindows = true; // MDI sub-windows as tabs at the bottom
 
     //! Path to the folder where the last template file was opened/saved
     QString templatesDir;
@@ -1008,6 +1110,14 @@ public:
 #endif
     bool confirmCloseTable, confirmCloseMatrix, confirmClosePlot2D, confirmClosePlot3D;
     bool confirmCloseFolder, confirmCloseNotes;
+    //! Default grid of new 2D plots (major / minor lines per axis, pen of each kind).
+    struct GridDefaults {
+        bool majX = true, majY = true, minX = false, minY = false;
+        QColor majColor = QColor(205, 205, 205), minColor = QColor(225, 225, 225);
+        int majStyle = Qt::SolidLine, minStyle = Qt::DotLine; // Qt::PenStyle
+        double majWidth = 1.0, minWidth = 1.0;
+    } gridDef;
+    QColor canvasBackgroundDef = QColor(238, 245, 252); //!< background of new 2D plots
     bool canvasFrameOn, titleOn, autoSave, drawBackbones, allAxesOn, autoscale2DPlots,
             antialiasing2DPlots;
     int majTicksStyle, minTicksStyle, legendFrameStyle, autoSaveTime, axesLineWidth,
@@ -1029,6 +1139,8 @@ public:
             plot3DResolution;
     bool renameColumns, copiedLayer, strip_spaces, simplify_spaces;
     QStringList recentProjects;
+    QStringList recentDataFiles; //!< last imported text/CSV files
+    QMenu *recentData = nullptr;
     QStringList tableWindows();
     bool saved, showPlot3DProjection, showPlot3DLegend, orthogonal3DPlots = false, autoscale3DPlots;
     QStringList plot3DColors, locales;
@@ -1047,6 +1159,7 @@ public:
     QString auxMrkText;
     QFont auxMrkFont;
     QColor auxMrkColor, auxMrkBkgColor;
+    int auxMrkAngle = 0;
     QPoint auxMrkStart, auxMrkEnd;
     Qt::PenStyle auxMrkStyle;
     QString auxMrkFileName;
@@ -1071,7 +1184,12 @@ public:
 protected:
     //! Show a context menu for the widget
     QMenu *showWindowMenuImpl(MyWidget *widget);
-    void showWindowMenu(MyWidget *widget) { showWindowMenuImpl(widget)->exec(QCursor::pos()); }
+    void showWindowMenu(MyWidget *widget)
+    {
+        QMenu *m = showWindowMenuImpl(widget);
+        m->exec(QCursor::pos());
+        m->deleteLater(); // it stayed in memory till the end of the program
+    }
 
 private:
     bool m_batch;
@@ -1187,6 +1305,82 @@ private:
     QAction *actionShowPlotDialog, *actionShowScaleDialog, *actionOpenTemplate, *actionSaveTemplate;
     QAction *actionNextWindow;
     QAction *actionPrevWindow;
+    struct OldStatistics //!< <TableStatistics> of old files
+    {
+        Folder *folder;
+        QStringList lines;
+    };
+    // statistics of the project that is being opened, see attachStatistics()
+    QList<OldStatistics> d_oldStatistics;
+    QList<QPair<QPointer<TableStatistics>, QString>> d_newStatistics;
+    //! Entries of the plugins in the Analysis menus
+    //! runs Python code with the program folder on sys.path; errors go to a message box titled title
+    //! (or into error)
+    void runPythonCode(const QString &code, const QString &title, QString *error = nullptr);
+    void addPluginActions(QMenu *menu);
+    //! Plugins: <app>/plugins/<id>/plugin.json (PluginManager.h); their actions go to the
+    //! Analysis menus ("analysis") or to Scripting > Plugins ("plugins")
+    QList<QAction *> d_pluginActions;
+    QList<PluginInfo> d_plugins; //!< switched on
+    QHash<QString, QMenu *> d_pluginMenus; //!< submenus of plugins in Scripting
+    QList<QPointer<QWidget>> d_pluginPlaces; //!< View and Graph menus, toolbar
+    QHash<QTreeWidgetItem *, QPointer<QMdiSubWindow>> d_pluginItems; //!< plugin windows in the explorer
+    void addPluginPlace(QWidget *place, const QString &kind);
+    void placePluginActions();
+    bool hasPluginHook(const QString &hook) const;
+    QString callPluginHook(const PluginInfo &p, const QString &hook);
+    bool pluginEvent(const QString &hook);
+    void runPluginHook(const QString &hook, const QStringList &args = {}, QString *error = nullptr);
+    void runPluginCode(const QString &id, const QString &call, const QStringList &args = {}, QString *error = nullptr);
+    struct PluginAnchor
+    {
+        QPointer<QMenu> menu;
+        QPointer<QAction> before;
+    };
+    QList<PluginAnchor> d_pluginAnchors; //!< where the "analysis" actions are put in each menu
+    QMenu *pluginsMenu = nullptr;
+    QAction *actionManagePlugins = nullptr;
+    void loadPlugins();
+    void fillPluginsMenu();
+    void runPlugin(const QString &id, const QString &call);
+public Q_SLOTS:
+    void showPluginDialog();
+    void showCommandPalette();
+    void showStartPage();
+    //! the start page, unless it is switched off or the last project is opened
+    void showStartPageAtStart();
+    void showPropertyPanel(bool on);
+    //! reads the file of an imported table again and recalculates the columns with formulas
+    void reloadFromFile();
+    //! new table 'name' from the file and format in 'json' (Table::importSource); for scripts
+    void importLinked(const QString &name, const QString &json);
+    //! switches the record of the steps (note "Journal") on or off
+    void setJournalEnabled(bool on);
+    //! steps of the journal, called by scidavisPlugins.py: a formula of a column, calculated in the
+    //! language it was written for; reloadFromFile() for a table given by its name
+    void applyColumnFormula(const QString &table, const QString &column, const QString &formula,
+                            const QString &language);
+    void reloadTableByName(const QString &table);
+
+private:
+    QAction *actionCommandPalette = nullptr, *actionStartPage = nullptr, *actionPropertyPanel = nullptr,
+            *actionReloadFile = nullptr, *actionJournal = nullptr;
+    QDockWidget *propertyDock = nullptr;
+    PlotPropertyPanel *propertyPanel = nullptr;
+    QLabel *d_selection_info = nullptr; //!< statistics of the selected cells
+    QTimer *d_selection_timer = nullptr;
+    void createExtras();
+    void translateExtras();
+    void showSelectionStatistics();
+    void appendToJournal(const QString &code);
+    bool reloadTable(Table *t, QString *error);
+    QStringList d_refused_numbers; //!< of the last import, see AsciiTableImportFilter::refusedNumbers()
+    static QString refusedNumbersText(const QStringList &numbers);
+    void showRefusedNumbers();
+    static QString importSourceJson(const QString &file, const QString &sep, int lines, bool rename, bool strip,
+                                    bool simplify, bool numeric, const QLocale &locale);
+    QSet<MyWidget *> d_changedWindows; //!< windows changed since the project was saved
+    void markWindowChanged(MyWidget *w);
     QAction *actionScriptingLang, *actionRestartScripting, *actionClearTable, *actionGoToCell;
     QAction *actionNoteExecute, *actionNoteExecuteAll, *actionNoteEvaluate, *actionSaveNote;
     QAction *actionAnimate, *actionPerspective, *actionFitFrame, *actionResetRotation;

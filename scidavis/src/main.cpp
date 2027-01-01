@@ -27,8 +27,10 @@
  *                                                                         *
  ***************************************************************************/
 #include "ApplicationWindow.h"
+#include "CrashHandler.h"
 
 #include <QAction>
+#include "TeXTextEngine.h"
 #include <QApplication>
 #include <QSplashScreen>
 #include <QTimer>
@@ -158,8 +160,14 @@ struct Application : public QApplication
 
 int main(int argc, char **argv)
 {
+    // Cap OpenBLAS thread buffers before Python/numpy/scipy loads libopenblas.dll:
+    // MSYS2's default NUM_THREADS=64+ commits >1 GB of private virtual memory on DLL load.
+    if (qEnvironmentVariableIsEmpty("OPENBLAS_NUM_THREADS"))
+        qputenv("OPENBLAS_NUM_THREADS", "4");
 
-    QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling, true);
+    // exact fractional scaling (125%, 150%) instead of rounding to 100%/200%: sharp text
+    QGuiApplication::setHighDpiScaleFactorRoundingPolicy(
+            Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
     QCoreApplication::setOrganizationName("SciDAVis");
     QCoreApplication::setApplicationName("SciDAVis");
 
@@ -171,6 +179,9 @@ int main(int argc, char **argv)
 #endif
     
     ApplicationWindow::getSettings();
+    if (CrashHandler::enabled()) // scidavis.ini: [General] CrashReports=false switches it off
+        CrashHandler::install(ApplicationWindow::versionString());
+    TeXTextEngine::install(); // LaTeX ($...$) in plot labels
     
     QStringList args = app.arguments();
     args.removeFirst(); // remove application name
@@ -191,6 +202,21 @@ int main(int argc, char **argv)
         }
 #endif
         mw->parseCommandLineArguments(args);
+        // The report of a crash in the last run, once the window is up. Not for mw: it is gone when a
+        // project was given, that opens in a window of its own. A script must not wait for an answer.
+        if (CrashHandler::enabled() && !args.contains("-x") && !args.contains("--execute"))
+            QTimer::singleShot(1500, qApp, []() {
+                for (QWidget *w : QApplication::topLevelWidgets())
+                    if (qobject_cast<ApplicationWindow *>(w) && w->isVisible()) {
+                        CrashHandler::offerLastReport(w);
+                        break;
+                    }
+            });
+        if (args.isEmpty())
+        {
+            QTimer::singleShot(0, mw, SLOT(openLastProject()));
+            QTimer::singleShot(0, mw, SLOT(showStartPageAtStart()));
+        }
     }
     app.connect(&app, SIGNAL(lastWindowClosed()), &app, SLOT(quit()));
     return app.exec();

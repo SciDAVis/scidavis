@@ -43,7 +43,12 @@
 #include "core/datatypes/String2DateTimeFilter.h"
 #include "core/datatypes/Double2DateTimeFilter.h"
 
+#include <QAbstractItemView>
+#include <QComboBox>
+#include <QEvent>
 #include <QKeyEvent>
+#include <QTimer>
+#include <QMouseEvent>
 #include <QtDebug>
 #include <QHeaderView>
 #include <QRect>
@@ -105,15 +110,12 @@ void TableView::init()
     settings.endGroup();
     d_view_widget->verticalHeader()->setDefaultSectionSize(defaultRowHeight);
     d_view_widget->setModel(d_model);
+    d_view_widget->setAlternatingRowColors(true);
     connect(d_view_widget, SIGNAL(advanceCell()), this, SLOT(advanceCell()));
     d_main_layout->addWidget(d_view_widget);
 
     d_horizontal_header = new TableDoubleHeaderView();
-#if QT_VERSION >= 0x050000
     d_horizontal_header->setSectionsClickable(true);
-#else
-    d_horizontal_header->setClickable(true);
-#endif
     d_horizontal_header->setHighlightSections(true);
     d_view_widget->setHorizontalHeader(d_horizontal_header);
 
@@ -125,6 +127,14 @@ void TableView::init()
     connect(d_hide_button, SIGNAL(pressed()), this, SLOT(toggleControlTabBar()));
     d_control_tabs = new QWidget();
     ui.setupUi(d_control_tabs);
+    // the formula is plain text: no pasted rich text (white background of a copied cell) in it
+    ui.formula_box->setAcceptRichText(false);
+    ui.formula_box->setPalette(QPalette());
+    {
+        // the .ui hard-codes a light-grey background for this box, which was the brightest thing on
+        // the dark theme: use the colours of the theme
+        ui.type_info->setPalette(QPalette());
+    }
     d_main_layout->addWidget(d_control_tabs);
 
     d_delegate = new TableItemDelegate(d_view_widget);
@@ -138,24 +148,15 @@ void TableView::init()
     d_view_widget->setFocusPolicy(Qt::StrongFocus);
     setFocusPolicy(Qt::StrongFocus);
     setFocus();
-#if QT_VERSION >= 0x040300
     d_view_widget->setCornerButtonEnabled(true);
-#endif
 
     d_view_widget->setSelectionMode(QAbstractItemView::ExtendedSelection);
 
     QHeaderView *v_header = d_view_widget->verticalHeader();
-#if QT_VERSION >= 0x050000
     v_header->setSectionResizeMode(QHeaderView::Interactive);
     v_header->setSectionsMovable(false);
     d_horizontal_header->setSectionResizeMode(QHeaderView::Interactive);
-    d_horizontal_header->setSectionsMovable(true);
-#else
-    v_header->setResizeMode(QHeaderView::Interactive);
-    v_header->setMovable(false);
-    d_horizontal_header->setResizeMode(QHeaderView::Interactive);
-    d_horizontal_header->setMovable(true);
-#endif
+    d_horizontal_header->setSectionsMovable(false); // moved only with Alt held down (see eventFilter)
     connect(d_horizontal_header, SIGNAL(sectionMoved(int, int, int)), this,
             SLOT(handleHorizontalSectionMoved(int, int, int)));
     connect(d_horizontal_header, SIGNAL(sectionDoubleClicked(int)), this,
@@ -165,6 +166,7 @@ void TableView::init()
 
     v_header->installEventFilter(this);
     d_horizontal_header->installEventFilter(this);
+    d_horizontal_header->viewport()->installEventFilter(this);
     d_view_widget->installEventFilter(this);
 
     connect(d_model, SIGNAL(headerDataChanged(Qt::Orientation, int, int)), d_view_widget,
@@ -240,9 +242,10 @@ void TableView::handleHorizontalSectionResized(int logicalIndex, int, int newSiz
         inside = true;
 
         int cols = d_table->columnCount();
-        for (int i = 0; i < cols; i++)
-            if (isColumnSelected(i, true))
-                d_horizontal_header->resizeSection(i, newSize);
+        if (isColumnSelected(logicalIndex, true)) // the selected ones together, another one alone
+            for (int i = 0; i < cols; i++)
+                if (isColumnSelected(i, true))
+                    d_horizontal_header->resizeSection(i, newSize);
     }
 
     inside = false;
@@ -422,7 +425,7 @@ void TableView::setColumnForControlTabs(int col)
             ui.date_time_0_label->setVisible(false);
             break;
         }
-        ui.formula_box->setText(col_ptr->formula(0));
+        ui.formula_box->setPlainText(col_ptr->formula(0));
     }
 }
 
@@ -662,8 +665,14 @@ void TableView::applyDescription()
         // changing the name triggers an update of the UI, which also resets the content of the
         // comment box => need to cache it so name and comment can be changed simultaneously
         QString comment = ui.comment_box->document()->toPlainText();
-        d_table->column(index)->setName(ui.name_edit->text());
-        d_table->column(index)->setComment(comment);
+        const QString name = ui.name_edit->text();
+        Column *col = d_table->column(index);
+        if (name == col->name() && comment == col->comment())
+            return;
+        d_table->beginMacro(tr("%1: change the description of a column").arg(d_table->name()));
+        col->setName(name);
+        col->setComment(comment);
+        d_table->endMacro();
     }
 }
 
@@ -671,7 +680,7 @@ void TableView::applyType()
 {
     int format_index = ui.format_box->currentIndex();
     int type_index = ui.type_box->currentIndex();
-    if (format_index < 0 && type_index < 0)
+    if (type_index < 0 || format_index < 0)
         return;
 
     SciDAVis::ColumnMode new_mode = (SciDAVis::ColumnMode)ui.type_box->itemData(type_index).toInt();
@@ -722,7 +731,9 @@ void TableView::applyType()
                 }
                 break;
             case SciDAVis::ColumnMode::Text:
-                converter = new String2DateTimeFilter(format);
+                // months and days have filters of their own, for names and numbers in any form
+                if (new_mode == SciDAVis::ColumnMode::DateTime)
+                    converter = new String2DateTimeFilter(format);
                 break;
             default:
                 break;
@@ -942,6 +953,14 @@ bool TableView::eventFilter(QObject *watched, QEvent *event)
 {
     QHeaderView *v_header = d_view_widget->verticalHeader();
 
+    // As in Origin and Excel: a plain click or drag on a column header selects columns; a column is
+    // moved only by dragging its header with Alt held down.
+    if (watched == d_horizontal_header->viewport() && event->type() == QEvent::MouseButtonPress) {
+        const bool alt = static_cast<QMouseEvent *>(event)->modifiers() & Qt::AltModifier;
+        d_horizontal_header->setSectionsMovable(alt);
+        return false;
+    }
+
     if (d_table && event->type() == QEvent::ContextMenu) {
         QContextMenuEvent *cm_event = static_cast<QContextMenuEvent *>(event);
         QPoint global_pos = cm_event->globalPos();
@@ -949,6 +968,8 @@ bool TableView::eventFilter(QObject *watched, QEvent *event)
             d_table->showTableViewRowContextMenu(global_pos);
         else if (watched == d_horizontal_header) {
             int col = d_horizontal_header->logicalIndexAt(cm_event->pos());
+            if (col < 0)
+                return true;
             if (!isColumnSelected(col, true)) {
                 QItemSelectionModel *sel_model = d_view_widget->selectionModel();
                 sel_model->clearSelection();

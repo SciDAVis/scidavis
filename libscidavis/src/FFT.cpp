@@ -107,14 +107,12 @@ QList<Column *> FFT::fftTable()
     gsl_fft_complex_workspace_free(workspace);
 
     if (d_shift_order) {
-        int n2 = d_x.size() / 2;
-        for (int i = 0u; i < d_x.size(); i++) {
-            d_x[i] = (i - n2) * df;
-            int j = i + d_x.size();
-            double aux = d_y[i];
-            d_y[i] = d_y[j];
-            d_y[j] = aux;
-        }
+        const size_t n = d_x.size();
+        const size_t n2 = n / 2;
+        for (size_t i = 0; i < n; i++)
+            d_x[i] = (static_cast<double>(i) - static_cast<double>(n2)) * df;
+        // Rotate complex (Re, Im) pairs so bin (n - n2) becomes bin 0 without splitting pairs on odd n
+        std::rotate(d_y.begin(), d_y.begin() + 2 * (n - n2), d_y.end());
     } else {
         for (size_t i = 0; i < d_x.size(); i++)
             d_x[i] = i * df;
@@ -128,21 +126,26 @@ QList<Column *> FFT::fftTable()
             aMax = a;
     }
 
+    const int nPts = static_cast<int>(d_x.size());
+    QVector<double> freqVec(nPts), reVec(nPts), imVec(nPts), ampVec(nPts), angVec(nPts);
+    const double invMax = (d_normalize && aMax > 0.0) ? (1.0 / aMax) : 1.0;
+    for (int i = 0; i < nPts; i++) {
+        int i2 = 2 * i;
+        freqVec[i] = d_x[i];
+        reVec[i] = d_y[i2];
+        imVec[i] = d_y[i2 + 1];
+        ampVec[i] = d_normalize ? (amp[i] * invMax) : amp[i];
+        angVec[i] = atan2(d_y[i2 + 1], d_y[i2]);
+    }
     columns << new Column(tr("Real"), SciDAVis::ColumnMode::Numeric);
     columns << new Column(tr("Imaginary"), SciDAVis::ColumnMode::Numeric);
     columns << new Column(tr("Amplitude"), SciDAVis::ColumnMode::Numeric);
     columns << new Column(tr("Angle"), SciDAVis::ColumnMode::Numeric);
-    for (int i = 0; i < static_cast<int>(d_x.size()); i++) {
-        int i2 = 2 * i;
-        columns.at(0)->setValueAt(i, d_x[i]);
-        columns.at(1)->setValueAt(i, d_y[i2]);
-        columns.at(2)->setValueAt(i, d_y[i2 + 1]);
-        if (d_normalize)
-            columns.at(3)->setValueAt(i, amp[i] / aMax);
-        else
-            columns.at(3)->setValueAt(i, amp[i]);
-        columns.at(4)->setValueAt(i, atan(d_y[i2 + 1] / d_y[i2]));
-    }
+    columns.at(0)->replaceValues(0, freqVec);
+    columns.at(1)->replaceValues(0, reVec);
+    columns.at(2)->replaceValues(0, imVec);
+    columns.at(3)->replaceValues(0, ampVec);
+    columns.at(4)->replaceValues(0, angVec);
 
     columns.at(0)->setPlotDesignation(SciDAVis::X);
     columns.at(1)->setPlotDesignation(SciDAVis::Y);
@@ -194,11 +197,19 @@ void FFT::setDataFromTable(Table *t, const QString &realColName, const QString &
         d_table = t;
 
     d_real_col = d_table->colIndex(realColName);
+    if (d_real_col < 0) {
+        d_init_err = true;
+        return;
+    }
 
     if (!imagColName.isEmpty())
         d_imag_col = d_table->colIndex(imagColName);
 
     size_t rows = d_table->numRows();
+    if (rows == 0) {
+        d_init_err = true;
+        return;
+    }
     int n2 = 2 * rows;
     try {
         d_y.resize(n2);

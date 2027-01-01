@@ -94,10 +94,7 @@ void ExponentialFit::storeCustomFitResults(const vector<double> &par)
     d_results = par;
     assert(d_results.size() >= 2);
 
-    if (is_exp_growth)
-        d_results[1] = -1.0 / d_results[1];
-    else
-        d_results[1] = 1.0 / d_results[1];
+    invertRate(1, is_exp_growth ? -1.0 : 1.0);
 }
 
 bool ExponentialFit::calculateFitCurveData(const vector<double> &par, std::vector<double> &X,
@@ -163,8 +160,8 @@ void TwoExpFit::storeCustomFitResults(const vector<double> &par)
 {
     d_results = par;
     assert(d_results.size() > 3);
-    d_results[1] = 1.0 / d_results[1];
-    d_results[3] = 1.0 / d_results[3];
+    invertRate(1);
+    invertRate(3);
 }
 
 bool TwoExpFit::calculateFitCurveData(const vector<double> &par, std::vector<double> &X,
@@ -233,9 +230,9 @@ void ThreeExpFit::storeCustomFitResults(const vector<double> &par)
 {
     d_results = par;
     assert(d_results.size() > 5);
-    d_results[1] = 1.0 / d_results[1];
-    d_results[3] = 1.0 / d_results[3];
-    d_results[5] = 1.0 / d_results[5];
+    invertRate(1);
+    invertRate(3);
+    invertRate(5);
 }
 
 bool ThreeExpFit::calculateFitCurveData(const vector<double> &par, std::vector<double> &X,

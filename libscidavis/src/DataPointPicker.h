@@ -32,6 +32,7 @@
 
 #include <QEventLoop>
 #include <QPointF>
+#include <QPointer>
 
 class Graph;
 class ApplicationWindow;
@@ -50,7 +51,7 @@ protected slots:
 
 private:
     QEventLoop m_picking_loop;
-    Graph *m_graph;
+    QPointer<Graph> m_graph;
     ApplicationWindow *m_app;
     QPointF m_result;
 };

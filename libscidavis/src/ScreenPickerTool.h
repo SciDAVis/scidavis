@@ -33,7 +33,8 @@
 
 #include "PlotToolInterface.h"
 #include <QObject>
-#include <qwt_double_rect.h>
+#include <QRectF>
+#include "QwtCompat.h"
 #include <qwt_plot_marker.h>
 #include <qwt_plot_picker.h>
 
@@ -62,7 +63,7 @@ signals:
 protected:
     virtual void append(const QPoint &point);
     QwtPlotMarker d_selection_marker;
-    virtual QwtText trackerText(const QwtDoublePoint &point) const;
+    QwtText trackerTextF(const QPointF &point) const override;
 };
 
 #endif // ifndef SCREEN_PICKER_TOOL_H

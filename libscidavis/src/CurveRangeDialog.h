@@ -30,6 +30,7 @@
 #define CURVERANGEDIALOG_H
 
 #include <QDialog>
+#include <QPointer>
 
 class QPushButton;
 class QLabel;
@@ -58,7 +59,7 @@ public slots:
 
 private:
     DataCurve *d_curve;
-    Graph *d_graph;
+    QPointer<Graph> d_graph;
 };
 
 #endif

@@ -30,6 +30,7 @@
 #define CURVESDIALOG_H
 
 #include <QDialog>
+#include <QPointer>
 
 class QComboBox;
 class QListWidget;
@@ -82,7 +83,7 @@ private:
     void contextMenuEvent(QContextMenuEvent *);
 
     int defaultCurveLineWidth, defaultSymbolSize;
-    Graph *d_graph;
+    QPointer<Graph> d_graph;
 
     QPushButton *btnAdd;
     QPushButton *btnRemove;

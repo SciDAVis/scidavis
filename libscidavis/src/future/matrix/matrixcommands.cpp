@@ -95,8 +95,12 @@ void MatrixRemoveColumnsCmd::redo()
 {
     if (d_backups.isEmpty()) {
         int last_row = d_private_obj->rowCount() - 1;
-        for (int i = 0; i < d_count; i++)
-            d_backups.append(d_private_obj->columnCells(d_first + i, 0, last_row));
+        for (int i = 0; i < d_count; i++) {
+            d_backups.append(d_private_obj->rowCount() > 0
+                                     ? d_private_obj->columnCells(d_first + i, 0, last_row)
+                                     : QVector<qreal>());
+            d_sizes.append(d_private_obj->columnWidth(d_first + i));
+        }
     }
     d_private_obj->removeColumns(d_first, d_count);
 }
@@ -105,8 +109,12 @@ void MatrixRemoveColumnsCmd::undo()
 {
     d_private_obj->insertColumns(d_first, d_count);
     int last_row = d_private_obj->rowCount() - 1;
-    for (int i = 0; i < d_count; i++)
-        d_private_obj->setColumnCells(d_first + i, 0, last_row, d_backups.at(i));
+    for (int i = 0; i < d_count; i++) {
+        if (last_row >= 0)
+            d_private_obj->setColumnCells(d_first + i, 0, last_row, d_backups.at(i));
+        d_private_obj->setColumnWidth(d_first + i, d_sizes.at(i));
+    }
+    d_private_obj->showSizes();
 }
 ///////////////////////////////////////////////////////////////////////////
 // end of class MatrixRemoveColumnsCmd
@@ -126,8 +134,10 @@ MatrixRemoveRowsCmd::~MatrixRemoveRowsCmd() { }
 
 void MatrixRemoveRowsCmd::redo()
 {
-    if (d_backups.isEmpty()) {
+    if (d_sizes.isEmpty()) {
         int last_row = d_first + d_count - 1;
+        for (int i = 0; i < d_count; i++)
+            d_sizes.append(d_private_obj->rowHeight(d_first + i));
         for (int col = 0; col < d_private_obj->columnCount(); col++)
             d_backups.append(d_private_obj->columnCells(col, d_first, last_row));
     }
@@ -140,6 +150,9 @@ void MatrixRemoveRowsCmd::undo()
     int last_row = d_first + d_count - 1;
     for (int col = 0; col < d_private_obj->columnCount(); col++)
         d_private_obj->setColumnCells(col, d_first, last_row, d_backups.at(col));
+    for (int i = 0; i < d_count; i++)
+        d_private_obj->setRowHeight(d_first + i, d_sizes.at(i));
+    d_private_obj->showSizes();
 }
 ///////////////////////////////////////////////////////////////////////////
 // end of class MatrixRemoveRowsCmd

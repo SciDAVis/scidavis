@@ -53,9 +53,10 @@ void QwtBarCurve::copy(const QwtBarCurve *b)
     bar_style = b->bar_style;
 }
 
-void QwtBarCurve::draw(QPainter *painter, const QwtScaleMap &xMap, const QwtScaleMap &yMap,
-                       int from, int to) const
+void QwtBarCurve::drawSeries(QPainter *painter, const QwtScaleMap &xMap, const QwtScaleMap &yMap, const QRectF &canvasRect, int from, int to) const
 {
+    if (to < 0)
+        to = int(dataSize()) - 1;
     if (!painter || dataSize() <= 0)
         return;
 
@@ -71,35 +72,43 @@ void QwtBarCurve::draw(QPainter *painter, const QwtScaleMap &xMap, const QwtScal
     double bar_width = 0;
 
     if (bar_style == Vertical) {
-        ref1 = yMap.xTransform(1e-100); // smallest positive value for log scales
+        ref1 = yMap.transform(1e-100); // smallest positive value for log scales
         ref2 = ref1;
-        if (yMap.xTransform(yMap.s1()) < ref1)
-            ref1 = yMap.xTransform(yMap.s1());
-        if (yMap.xTransform(yMap.s2()) > ref2)
-            ref2 = yMap.xTransform(yMap.s2());
+        if (yMap.transform(yMap.s1()) < ref1)
+            ref1 = yMap.transform(yMap.s1());
+        if (yMap.transform(yMap.s2()) > ref2)
+            ref2 = yMap.transform(yMap.s2());
     } else {
-        ref1 = xMap.xTransform(1e-100);
+        ref1 = xMap.transform(1e-100);
         ref2 = ref1;
-        if (xMap.xTransform(xMap.s1()) > ref1)
-            ref1 = xMap.xTransform(xMap.s1());
-        if (xMap.xTransform(xMap.s2()) < ref2)
-            ref2 = xMap.xTransform(xMap.s2());
+        if (xMap.transform(xMap.s1()) > ref1)
+            ref1 = xMap.transform(xMap.s1());
+        if (xMap.transform(xMap.s2()) < ref2)
+            ref2 = xMap.transform(xMap.s2());
     }
 
     if (bar_style == Vertical) {
-        dx = abs(xMap.transform(x(from + 1)) - xMap.transform(x(from)));
-        for (int i = from + 2; i < to; i++) {
-            int min = abs(xMap.transform(x(i + 1)) - xMap.transform(x(i)));
-            if (min <= dx)
-                dx = min;
+        if (to > from) {
+            dx = abs(xMap.transform(x(from + 1)) - xMap.transform(x(from)));
+            for (int i = from + 1; i < to; i++) {
+                int min = abs(xMap.transform(x(i + 1)) - xMap.transform(x(i)));
+                if (min <= dx)
+                    dx = min;
+            }
+        } else {
+            dx = qMax(10, int(canvasRect.width() / 5.0));
         }
         bar_width = dx * (1 - bar_gap * 0.01);
     } else {
-        dy = abs(yMap.transform(y(from + 1)) - yMap.transform(y(from)));
-        for (int i = from + 2; i < to; i++) {
-            int min = abs(yMap.transform(y(i + 1)) - yMap.transform(y(i)));
-            if (min <= dy)
-                dy = min;
+        if (to > from) {
+            dy = abs(yMap.transform(y(from + 1)) - yMap.transform(y(from)));
+            for (int i = from + 1; i < to; i++) {
+                int min = abs(yMap.transform(y(i + 1)) - yMap.transform(y(i)));
+                if (min <= dy)
+                    dy = min;
+            }
+        } else {
+            dy = qMax(10, int(canvasRect.height() / 5.0));
         }
         bar_width = dy * (1 - bar_gap * 0.01);
     }
@@ -125,10 +134,12 @@ void QwtBarCurve::draw(QPainter *painter, const QwtScaleMap &xMap, const QwtScal
     painter->restore();
 }
 
-QwtDoubleRect QwtBarCurve::boundingRect() const
+QRectF QwtBarCurve::boundingRect() const
 {
-    QwtDoubleRect rect = QwtPlotCurve::boundingRect();
+    QRectF rect = QwtPlotCurve::boundingRect();
     double n = (double)dataSize();
+    if (n <= 0.0)
+        return rect;
 
     if (bar_style == Vertical) {
         double dx = (rect.right() - rect.left()) / n;
@@ -161,6 +172,8 @@ void QwtBarCurve::setOffset(int offset)
 
 double QwtBarCurve::dataOffset()
 {
+    if (!plot() || dataSize() < 2)
+        return 0.0;
     if (bar_style == Vertical) {
         const QwtScaleMap &xMap = plot()->canvasMap(xAxis());
         int dx = abs(xMap.transform(x(1)) - xMap.transform(x(0)));

@@ -34,6 +34,7 @@
 #include "ExtensibleFileDialog.h"
 
 #include <QSpinBox>
+#include <QDoubleSpinBox>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QPrinter>
@@ -58,6 +59,9 @@ private:
     QSpinBox *d_resolution;
     QCheckBox *d_color;
     QCheckBox *d_keep_aspect;
+    QCheckBox *d_figure, *d_fig_auto;
+    QComboBox *d_fig_preset;
+    QDoubleSpinBox *d_fig_w, *d_fig_h;
     QCheckBox *d_standard_page;
     QComboBox *d_box_page_size;
     QComboBox *d_box_page_orientation;
@@ -82,11 +86,15 @@ public:
     bool color() const { return d_color->isChecked(); }
     //! For vector formats: returns whether the output should preserve aspect ratio of the plot (default: true).
     bool keepAspect() const { return d_keep_aspect->isChecked(); }
-    //! For vector formats: returns a standard output page size (default: QPrinter::Custom).
+    //! "Journal figure size" mode: exact width/height in mm (height 0 = keep window aspect)
+    bool figureMode() const { return d_figure->isChecked(); }
+    double figureWidthMm() const { return d_fig_w->value(); }
+    double figureHeightMm() const { return d_fig_auto->isChecked() ? 0.0 : d_fig_h->value(); }
+    //! For vector formats: returns a standard output page size (default: QPageSize::Custom).
     QPageSize pageSize() const;
     void setPageSize(QPageSize size);
     QPageLayout::Orientation pageOrientation() const;
-    void setOrientation(QPrinter::Orientation orientation);
+    void setOrientation(QPageLayout::Orientation orientation);
     //! Return the quality (in percent) the user selected for export to raster formats.
     int quality() const { return d_quality->value(); }
 

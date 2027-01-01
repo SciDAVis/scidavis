@@ -26,6 +26,7 @@
  *   Boston, MA  02110-1301  USA                                           *
  *                                                                         *
  ***************************************************************************/
+#include "SvgIcon.h"
 #include "CurvesDialog.h"
 #include "Graph.h"
 #include "Table.h"
@@ -59,22 +60,22 @@ CurvesDialog::CurvesDialog(QWidget *parent, Qt::WindowFlags fl) : QDialog(parent
 
     hl->addWidget(new QLabel(tr("New curves style")));
     boxStyle = new QComboBox();
-    boxStyle->addItem(QPixmap(":/lPlot.xpm"), tr(" Line"));
-    boxStyle->addItem(QPixmap(":/pPlot.xpm"), tr(" Scatter"));
-    boxStyle->addItem(QPixmap(":/lpPlot.xpm"), tr(" Line + Symbol"));
-    boxStyle->addItem(QPixmap(":/dropLines.xpm"), tr(" Vertical drop lines"));
-    boxStyle->addItem(QPixmap(":/spline.xpm"), tr(" Spline"));
-    boxStyle->addItem(QPixmap(":/vert_steps.xpm"), tr(" Vertical steps"));
-    boxStyle->addItem(QPixmap(":/hor_steps.xpm"), tr(" Horizontal steps"));
-    boxStyle->addItem(QPixmap(":/area.xpm"), tr(" Area"));
-    boxStyle->addItem(QPixmap(":/vertBars.xpm"), tr(" Vertical Bars"));
-    boxStyle->addItem(QPixmap(":/hBars.xpm"), tr(" Horizontal Bars"));
+    boxStyle->addItem(themeIcon("lPlot", ":/lPlot.xpm"), tr(" Line"));
+    boxStyle->addItem(themeIcon("pPlot", ":/pPlot.xpm"), tr(" Scatter"));
+    boxStyle->addItem(themeIcon("lpPlot", ":/lpPlot.xpm"), tr(" Line + Symbol"));
+    boxStyle->addItem(themeIcon("dropLines", ":/dropLines.xpm"), tr(" Vertical drop lines"));
+    boxStyle->addItem(themeIcon("spline", ":/spline.xpm"), tr(" Spline"));
+    boxStyle->addItem(themeIcon("vert_steps", ":/vert_steps.xpm"), tr(" Vertical steps"));
+    boxStyle->addItem(themeIcon("hor_steps", ":/hor_steps.xpm"), tr(" Horizontal steps"));
+    boxStyle->addItem(themeIcon("area", ":/area.xpm"), tr(" Area"));
+    boxStyle->addItem(themeIcon("vertBars", ":/vertBars.xpm"), tr(" Vertical Bars"));
+    boxStyle->addItem(themeIcon("hBars", ":/hBars.xpm"), tr(" Horizontal Bars"));
     hl->addWidget(boxStyle);
 
     boxMatrixStyle = new QComboBox();
-    boxMatrixStyle->addItem(QPixmap(":/color_map.xpm"), tr("Contour - Color Fill"));
-    boxMatrixStyle->addItem(QPixmap(":/contour_map.xpm"), tr("Contour Lines"));
-    boxMatrixStyle->addItem(QPixmap(":/gray_map.xpm"), tr("Gray Scale Map"));
+    boxMatrixStyle->addItem(themeIcon("color_map", ":/color_map.xpm"), tr("Contour - Color Fill"));
+    boxMatrixStyle->addItem(themeIcon("contour_map", ":/contour_map.xpm"), tr("Contour Lines"));
+    boxMatrixStyle->addItem(themeIcon("gray_map", ":/gray_map.xpm"), tr("Gray Scale Map"));
     boxMatrixStyle->hide();
     hl->addWidget(boxMatrixStyle);
     hl->addStretch();
@@ -89,13 +90,13 @@ CurvesDialog::CurvesDialog(QWidget *parent, Qt::WindowFlags fl) : QDialog(parent
 
     QVBoxLayout *vl1 = new QVBoxLayout();
     btnAdd = new QPushButton();
-    btnAdd->setIcon(QIcon(QPixmap(":/next.xpm")));
+    btnAdd->setIcon(themeIcon("next", ":/next.xpm"));
     btnAdd->setFixedWidth(35);
     btnAdd->setFixedHeight(30);
     vl1->addWidget(btnAdd);
 
     btnRemove = new QPushButton();
-    btnRemove->setIcon(QIcon(QPixmap(":/prev.xpm")));
+    btnRemove->setIcon(themeIcon("prev", ":/prev.xpm"));
     btnRemove->setFixedWidth(35);
     btnRemove->setFixedHeight(30);
     vl1->addWidget(btnRemove);
@@ -208,15 +209,10 @@ void CurvesDialog::showPlotAssociations()
         curve = 0;
 
     ApplicationWindow *app = (ApplicationWindow *)this->parent();
-#if QT_VERSION >= 0x050000
     close();
-#endif
 
     if (app)
         app->showPlotAssociations(curve);
-#if QT_VERSION < 0x050000
-    close();
-#endif
 }
 
 void CurvesDialog::showFunctionDialog()
@@ -271,11 +267,8 @@ void CurvesDialog::init()
         boxShowCurrentFolder->setChecked(currentFolderOnly);
         showCurrentFolder(currentFolderOnly);
 
-        QStringList matrices = app->matrixNames();
-        if (!matrices.isEmpty()) {
+        if (!app->matrixNames().isEmpty())
             boxMatrixStyle->show();
-            available->addItems(matrices);
-        }
 
         int style = app->defaultCurveStyle;
         if (style == Graph::Line)
@@ -307,6 +300,8 @@ void CurvesDialog::init()
 void CurvesDialog::setGraph(Graph *graph)
 {
     d_graph = graph;
+    // the dialog has nothing to work with once the graph is deleted
+    connect(graph, &QObject::destroyed, this, &QWidget::close);
     contents->addItems(d_graph->plotItemsList());
     enableRemoveBtn();
     enableAddBtn();
@@ -400,16 +395,13 @@ bool CurvesDialog::addCurve(const QString &name)
 
 void CurvesDialog::removeCurves()
 {
-    QList<QListWidgetItem *> lst = contents->selectedItems();
-    for (int i = 0; i < lst.size(); ++i) {
-        QListWidgetItem *it = lst.at(i);
-        QString s = it->text();
-        if (boxShowRange->isChecked()) {
-            QStringList lst = s.split("[");
-            s = lst[0];
-        }
-        d_graph->removeCurve(s);
-    }
+    // the curves themselves: a name can be there twice, and error bars go together with their curve
+    QList<QwtPlotItem *> chosen;
+    for (QListWidgetItem *it : contents->selectedItems())
+        chosen << d_graph->plotItem(contents->row(it));
+    for (QwtPlotItem *item : chosen)
+        if (item)
+            d_graph->removeCurve(d_graph->plotItemIndex(item));
 
     showCurveRange(boxShowRange->isChecked());
     d_graph->updatePlot();
@@ -507,8 +499,10 @@ void CurvesDialog::showCurrentFolder(bool currentFolder)
     if (currentFolder) {
         Folder *f = app->currentFolder();
         if (f) {
-            QStringList columns;
+            QStringList columns, matrices;
             foreach (QWidget *w, f->windowsList()) {
+                if (w->inherits("Matrix"))
+                    matrices << ((Matrix *)w)->name();
                 if (!w->inherits("Table"))
                     continue;
 
@@ -518,10 +512,10 @@ void CurvesDialog::showCurrentFolder(bool currentFolder)
                         columns << QString(t->name()) + "_" + t->colLabel(i);
                 }
             }
-            available->addItems(columns);
+            available->addItems(columns + matrices);
         }
     } else
-        available->addItems(app->columnsList(SciDAVis::Y));
+        available->addItems(app->columnsList(SciDAVis::Y) + app->matrixNames());
 }
 
 void CurvesDialog::closeEvent(QCloseEvent *e)

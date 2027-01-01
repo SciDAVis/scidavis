@@ -9,7 +9,7 @@ endif()
 cmake_policy(SET CMP0091 NEW)
 
 project( scidavis
-  VERSION 2.3.0
+  VERSION 3.6.0
   DESCRIPTION "SciDAVis is a free application for Scientific Data Analysis and Visualization."
   HOMEPAGE_URL "https://scidavis.sourceforge.net"
   LANGUAGES CXX C)
@@ -38,7 +38,8 @@ if( CMAKE_GENERATOR STREQUAL "Visual Studio 15 2017" OR
   endif()
 endif()
 
-find_package( Qt5
+# Qt 6 only (Qt 5 lives on the branch "qt5")
+find_package( Qt6
   COMPONENTS
   Core
   Gui
@@ -46,7 +47,7 @@ find_package( Qt5
   Svg
   PrintSupport
   Xml
-  OpenGL
+  OpenGLWidgets
   LinguistTools
   REQUIRED
   )
@@ -85,14 +86,13 @@ option( SEARCH_FOR_UPDATES "Enable Searching for updates" ON )
 option( DOWNLOAD_LINKS "Enable Download links" ON )
 
 if( SEARCH_FOR_UPDATES OR DOWNLOAD_LINKS )
-  find_package( Qt5 COMPONENTS Network REQUIRED )
+  find_package( Qt6 COMPONENTS Network REQUIRED )
 endif()
 
 option( SCRIPTING_MUPARSER "Enable muParser Scripting" ON )
 
 option( SCRIPTING_PYTHON "Enable Python Scripting" OFF )
 
-option( BUILD_TESTS "Build tests" OFF )
 
 if( SCRIPTING_PYTHON )
   if( MINGW )
@@ -133,10 +133,8 @@ add_subdirectory( scidavis )
 
 add_subdirectory( fitPlugins )
 
-if( BUILD_TESTS )
-  enable_testing()
-  add_subdirectory( test )
-endif()
+add_subdirectory( plugins )
+
 
 # Documentation
 set( DOC_FILES

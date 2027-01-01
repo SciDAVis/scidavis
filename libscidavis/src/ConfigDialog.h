@@ -39,6 +39,7 @@ class QStackedWidget;
 class QWidget;
 class QComboBox;
 class QSpinBox;
+class QDoubleSpinBox;
 class QLabel;
 class QRadioButton;
 class QListWidget;
@@ -90,6 +91,7 @@ public slots:
 
     // application
     void pickApplicationFont();
+    void pickScriptFont();
     void pickPanelsTextColor();
     void pickPanelsColor();
     void pickWorkspaceColor();
@@ -127,7 +129,7 @@ private:
     void initConfirmationsPage();
     void initFittingPage();
 
-    QFont textFont, headerFont, axesFont, numbersFont, legendFont, titleFont, appFont;
+    QFont textFont, headerFont, axesFont, numbersFont, legendFont, titleFont, appFont, scriptFont;
     QFont plot3DTitleFont, plot3DNumbersFont, plot3DAxesFont;
     QStringList plot3DColors;
 
@@ -140,15 +142,21 @@ private:
     QPushButton *buttonOk, *buttonCancel, *buttonApply;
     QPushButton *buttonTextFont, *buttonHeaderFont;
     QStackedWidget *generalDialog;
+    QWidget *plotGrid;
+    QCheckBox *gridMajX, *gridMajY, *gridMinX, *gridMinY;
+    ColorButton *gridMajColor, *gridMinColor, *btnCanvasBackground;
+    QComboBox *gridMajStyle, *gridMinStyle;
+    QDoubleSpinBox *gridMajWidth, *gridMinWidth;
     QWidget *appColors, *tables, *plotOptions, *plotTicks, *plotFonts, *confirm, *plotPrint;
     QWidget *application, *curves, *plots3D, *fitPage, *numericFormatPage;
-    QPushButton *buttonAxesFont, *buttonNumbersFont, *buttonLegendFont, *buttonTitleFont, *fontsBtn;
+    QPushButton *buttonAxesFont, *buttonNumbersFont, *buttonLegendFont, *buttonTitleFont, *fontsBtn, *scriptFontBtn;
     QCheckBox *boxSearchUpdates, *boxOrthogonal, *logBox, *plotLabelBox, *scaleErrorsBox;
     QCheckBox *boxTitle, *boxFrame, *boxPlots3D, *boxPlots2D, *boxTables, *boxNotes, *boxFolders;
+    QCheckBox *boxTabbedWindows, *boxFixedTabs, *boxTabsOnTop, *boxCommandPalette;
     QCheckBox *boxSave, *boxBackbones, *boxAllAxes, *boxShowLegend, *boxSmoothMesh;
     QCheckBox *boxAutoscaling, *boxShowProjection, *boxMatrices, *boxScaleFonts, *boxResize,
             *boxUseGroupSeparator, *boxUseForeignSeparator, *boxConvertToTextColumn;
-    QComboBox *boxMajTicks, *boxMinTicks, *boxStyle, *boxCurveStyle, *boxSeparator, *boxLanguage,
+    QComboBox *boxMajTicks, *boxMinTicks, *boxStyle, *boxTheme, *boxCurveStyle, *boxSeparator, *boxLanguage,
             *boxDecimalSeparator;
     QLabel *lblDefaultNumericFormat, *lblForeignSeparator, *lblConvertToTextColumn;
     QComboBox *boxDefaultNumericFormat;
@@ -163,7 +171,7 @@ private:
     ColorButton *btnWorkspace, *btnPanels, *btnPanelsText;
     QListWidget *itemsList;
     QLabel *labelFrameWidth, *lblLanguage, *lblWorkspace, *lblPanels, *lblPageHeader;
-    QLabel *lblPanelsText, *lblFonts, *lblStyle, *lblDecimalSeparator, *lblAppPrecision;
+    QLabel *lblPanelsText, *lblScriptFont, *lblFonts, *lblStyle, *lblTheme, *lblDecimalSeparator, *lblAppPrecision;
     QGroupBox *groupBoxConfirm;
     QGroupBox *groupBoxTableFonts, *groupBoxTableCol;
     QLabel *lblSeparator, *lblTableBackground, *lblTextColor, *lblHeaderColor;
@@ -177,6 +185,7 @@ private:
     QGroupBox *groupBoxMultiPeak;
     ColorButton *boxPeaksColor;
     QLabel *lblScriptingLanguage;
+    class QLineEdit *edGnuplot;
     QComboBox *boxScriptingLanguage;
     QCheckBox *boxAntialiasing, *boxAutoscale3DPlots, *boxTableComments;
 };

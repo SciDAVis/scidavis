@@ -1,9 +1,9 @@
-[submodule "3rdparty/qwt5-qt5"]
-	path = 3rdparty/qwt5-qt5
-	url = https://github.com/SciDAVis/qwt5-qt5
-[submodule "3rdparty/qwtplot3d"]
-	path = 3rdparty/qwtplot3d
-	url = https://github.com/SciDAVis/qwtplot3d
 [submodule "3rdparty/liborigin"]
 	path = 3rdparty/liborigin
 	url = https://github.com/SciDAVis/liborigin
+[submodule "3rdparty/qwtplot3d"]
+	path = 3rdparty/qwtplot3d
+	url = https://github.com/scidavis-project/qwtplot3d
+[submodule "3rdparty/microtex"]
+	path = 3rdparty/microtex
+	url = https://github.com/NanoMichael/MicroTeX
