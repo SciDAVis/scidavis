@@ -18,7 +18,8 @@ class Journal : public QObject
 public:
     static Journal &instance();
     static void record(const QString &pythonCode);
-    //! 'text' as a Python string literal
+    //! 'text' as a Python string literal in one line: a line break is written as \n, also that of Windows
+    //! (the \r is left out); a tab stays as it is, which Python allows
     static QString quoted(const QString &text);
     bool enabled = false;
 

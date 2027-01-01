@@ -6,7 +6,8 @@ prints the parameters with their errors and R^2, and plots the data with the fit
 How to run:
   * IPython console (Scripts > IPython Console): paste the lines below one by one, or run
         exec(open("examples/nonlinear_fit.py").read())
-  * or open the file in a note (File > New > Note), then Ctrl+J.
+  * or open the file in a note (File > New > Note), then Ctrl+J
+  * or start the program with it:  scidavis -x examples/nonlinear_fit.py
 
 To fit your own data replace the "data" block by your table:  t = table("Table1");  x = t.col(1);  y = t.col(2)
 and change model() and the start values p0 to your formula.

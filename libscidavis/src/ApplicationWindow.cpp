@@ -1838,7 +1838,11 @@ static void styleToolBar(QToolBar *tb, bool dark)
     const bool win11 = qApp->style()->objectName().compare("windows11", Qt::CaseInsensitive) == 0;
     // One style for all tool bars and for the whole life of the program. (Each bar had its own, deleted at a
     // change of the theme, while a widget inside could still point at it: a crash in setStyle().)
-    static LightIconStyle *const light = new LightIconStyle(QStringLiteral("Fusion")); // as the dark theme
+    static LightIconStyle *const light = [] {
+        auto *style = new LightIconStyle(QStringLiteral("Fusion")); // as the dark theme
+        style->setParent(qApp); // deleted with the program, after its widgets
+        return style;
+    }();
     tb->setStyleSheet(QString()); // or the buttons keep the style from before under the new sheet
     if (dark)
         tb->setStyle(light);
@@ -2120,7 +2124,7 @@ void ApplicationWindow::change3DMatrix()
     ad->setWindowTitle(tr("Choose matrix to plot"));
     ad->setCurveNames(matrixNames());
 
-    Graph3D *g = (Graph3D *)currentWindow();
+    auto *g = qobject_cast<Graph3D *>(currentWindow());
     if (g && g->matrix())
         ad->setCurentDataSet(g->matrix()->name());
     ad->exec();
@@ -2700,7 +2704,7 @@ MultiLayer *ApplicationWindow::multilayerPlot(const QStringList &colList)
         QString s = colList[i];
         int pos = s.indexOf(":", 0);
         QString caption = s.left(pos) + "_";
-        Table *w = (Table *)table(caption);
+        Table *w = table(caption);
         if (!w)
             continue;
 
@@ -3179,7 +3183,7 @@ void ApplicationWindow::invertMatrix()
 
 Table *ApplicationWindow::convertMatrixToTable()
 {
-    Matrix *m = (Matrix *)currentWindow();
+    auto *m = qobject_cast<Matrix *>(currentWindow());
     if (!m)
         return 0;
 
@@ -3231,7 +3235,7 @@ void ApplicationWindow::initMatrix(Matrix *m)
 
 Matrix *ApplicationWindow::convertTableToMatrix()
 {
-    Table *m = (Table *)currentWindow();
+    auto *m = qobject_cast<Table *>(currentWindow());
     if (!m)
         return 0;
 
@@ -3486,31 +3490,27 @@ void ApplicationWindow::defineErrorBars(const QString &name, int type, const QSt
         return;
     }
 
-    Column *errors = new Column("1", SciDAVis::ColumnMode::Numeric);
-    Column *data;
-    if (direction == QwtErrorPlotCurve::Horizontal) {
-        errors->setPlotDesignation(SciDAVis::xErr);
-        data = w->d_future_table->column(xColName);
-    } else {
-        errors->setPlotDesignation(SciDAVis::yErr);
-        data = w->d_future_table->column(name);
-    }
-    if (!data) {
-        delete errors;
+    const bool horizontal = direction == QwtErrorPlotCurve::Horizontal;
+    const Column *data = w->d_future_table->column(horizontal ? xColName : name);
+    if (!data)
         return;
-    }
+    Column *errors = new Column("1", SciDAVis::ColumnMode::Numeric); // the table gets it below
+    errors->setPlotDesignation(horizontal ? SciDAVis::xErr : SciDAVis::yErr);
 
     // rows without a value have no error, and they do not count for the deviation
     const int rows = data->rowCount();
-    int n = 0;
-    double average = 0.0, dev = 0.0;
-    for (int i = 0; i < rows; i++)
-        if (!data->isInvalid(i)) {
-            const double diff = data->valueAt(i) - average;
-            average += diff / ++n;
-            dev += diff * (data->valueAt(i) - average);
-        }
-    dev = n > 1 ? sqrt(dev / (n - 1)) : 0.0;
+    double dev = 0.0;
+    if (type != 0) {
+        int n = 0;
+        double average = 0.0;
+        for (int i = 0; i < rows; i++)
+            if (!data->isInvalid(i)) {
+                const double diff = data->valueAt(i) - average;
+                average += diff / ++n;
+                dev += diff * (data->valueAt(i) - average);
+            }
+        dev = n > 1 ? sqrt(dev / (n - 1)) : 0.0;
+    }
     for (int i = 0; i < rows; i++)
         if (!data->isInvalid(i))
             errors->setValueAt(i, type == 0 ? fabs(data->valueAt(i)) * fraction : dev);
@@ -3637,6 +3637,8 @@ struct KeepGraphSizes
             if (auto *m = qobject_cast<MultiLayer *>(w))
                 graphs.append({ m, m->holdLayers() });
     }
+    KeepGraphSizes(const KeepGraphSizes &) = delete;
+    KeepGraphSizes &operator=(const KeepGraphSizes &) = delete;
     ~KeepGraphSizes()
     {
         for (const auto &g : graphs)
@@ -3876,12 +3878,28 @@ void ApplicationWindow::importASCII()
 
     QLocale save_locale = QLocale();
     QLocale::setDefault(import_dialog->decimalSeparators());
+    d_refused_numbers.clear();
     importASCII(import_dialog->selectedFiles(), import_dialog->importMode(),
                 import_dialog->columnSeparator(), import_dialog->ignoredLines(),
                 import_dialog->renameColumns(), import_dialog->stripSpaces(),
                 import_dialog->simplifySpaces(), import_dialog->convertToNumeric(),
                 import_dialog->decimalSeparators());
     QLocale::setDefault(save_locale);
+    showRefusedNumbers();
+}
+
+QString ApplicationWindow::refusedNumbersText(const QStringList &numbers)
+{
+    return tr("Numbers with a comma were not read: %1, the first is %2. A comma can separate decimals or "
+              "thousands. Import the file again and choose the right \"%3\".")
+            .arg(QString::number(numbers.size()), numbers.value(0), ImportASCIIDialog::tr("Decimal Separators"));
+}
+
+void ApplicationWindow::showRefusedNumbers()
+{
+    if (!d_refused_numbers.isEmpty())
+        QMessageBox::warning(this, tr("Import"), refusedNumbersText(d_refused_numbers));
+    d_refused_numbers.clear();
 }
 
 void ApplicationWindow::importASCII(const QStringList &files, int import_mode,
@@ -3905,6 +3923,7 @@ void ApplicationWindow::importASCII(const QStringList &files, int import_mode,
                                 local_convert_to_numeric, local_numeric_locale);
             if (!w)
                 continue;
+            d_refused_numbers << w->d_refused_numbers;
             w->setCaptionPolicy(MyWidget::Both);
             setListViewLabel(w->name(), sorted_files[i]);
             if (i == 0) {
@@ -3928,6 +3947,7 @@ void ApplicationWindow::importASCII(const QStringList &files, int import_mode,
                                 local_convert_to_numeric, local_numeric_locale, "temp");
         if (!temp)
             continue;
+        d_refused_numbers << temp->d_refused_numbers;
 
         // need to check data types of columns for append/overwrite
         if (import_mode == ImportASCIIDialog::NewRows
@@ -4978,16 +4998,15 @@ QString ApplicationWindow::callPluginHook(const PluginInfo &p, const QString &ho
 {
     if (!p.hooks.contains(hook) || !scriptEnv || scriptEnv->objectName() != "Python")
         return QString();
-    Script *s = scriptEnv->newScript(QStringLiteral("__import__('scidavisPlugins').hook(%1, %2, owner='%3')")
-                                             .arg(pythonQuoted(p.id), pythonQuoted(p.hooks.value(hook)),
-                                                  property("windowId").toString()),
-                                     this, "<plugin>");
+    const std::unique_ptr<Script> s(
+            scriptEnv->newScript(QStringLiteral("__import__('scidavisPlugins').hook(%1, %2, owner='%3')")
+                                         .arg(pythonQuoted(p.id), pythonQuoted(p.hooks.value(hook)),
+                                              property("windowId").toString()),
+                                 this, "<plugin>"));
     if (!s)
         return QString();
     s->setEmitErrors(false);
-    const QString answer = s->eval().toString();
-    delete s;
-    return answer;
+    return s->eval().toString();
 }
 
 //! The event for all plugins; false if one of them answered "cancel"
@@ -5260,6 +5279,8 @@ void ApplicationWindow::importLinked(const QString &name, const QString &json)
     Journal::instance().enabled = journal;
     if (t)
         Journal::record(QString("sp.import_table(%1, %2)").arg(Journal::quoted(t->name()), Journal::quoted(json)));
+    if (t && !t->d_refused_numbers.isEmpty())
+        showCalcError(this, tr("Import"), refusedNumbersText(t->d_refused_numbers));
 }
 
 void ApplicationWindow::reloadFromFile()
@@ -5285,6 +5306,10 @@ bool ApplicationWindow::reloadTable(Table *t, QString *error)
     std::unique_ptr<Table> temp(tableFromSource(scriptEnv, o, file, "temp"));
     if (!temp->columnCount() || !temp->rowCount()) {
         *error = tr("No data was read from %1; the table is not changed.").arg(QDir::toNativeSeparators(file));
+        return false;
+    }
+    if (!temp->d_refused_numbers.isEmpty()) { // the numbers that are in the table would be lost
+        *error = refusedNumbersText(temp->d_refused_numbers);
         return false;
     }
     const int oldRows = t->rowCount(), rows = temp->rowCount();
@@ -5402,18 +5427,17 @@ void ApplicationWindow::runPythonCode(const QString &body, const QString &title,
             QMessageBox::critical(this, title, why);
         return;
     }
-    Script *s = scriptEnv->newScript(body, this, "<tools>");
+    const std::unique_ptr<Script> s(scriptEnv->newScript(body, this, "<tools>"));
     if (!s)
         return;
     s->setEmitErrors(true);
-    connect(s, &Script::error, this, [this, title, error](const QString &msg, const QString &, int) {
+    connect(s.get(), &Script::error, this, [this, title, error](const QString &msg, const QString &, int) {
         if (error)
             *error = msg;
         else
             QMessageBox::critical(this, title, msg);
     });
     s->exec();
-    delete s;
 }
 
 void ApplicationWindow::restartScriptingEnv()
@@ -9199,8 +9223,10 @@ void ApplicationWindow::dropEvent(QDropEvent *e)
                 if (dlg.exec() != QDialog::Accepted)
                     return;
                 const TextFormat f = dlg.format();
+                d_refused_numbers.clear();
                 importASCII(asciiFiles, ImportASCIIDialog::NewTables, f.separator, f.ignoredLines, f.header, true,
                             f.simplify, true, f.locale());
+                showRefusedNumbers();
             });
         }
     }
@@ -13945,10 +13971,12 @@ void ApplicationWindow::openRecentData()
     }
     QLocale save_locale = QLocale();
     QLocale::setDefault(d_ASCII_import_locale);
+    d_refused_numbers.clear();
     importASCII(QStringList() << f, ImportASCIIDialog::NewTables, columnSeparator, ignoredLines,
                 renameColumns, strip_spaces, simplify_spaces, d_convert_to_numeric,
                 d_ASCII_import_locale);
     QLocale::setDefault(save_locale);
+    showRefusedNumbers();
 }
 
 void ApplicationWindow::clearRecentData()

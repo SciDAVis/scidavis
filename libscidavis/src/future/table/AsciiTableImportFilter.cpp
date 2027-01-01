@@ -70,15 +70,11 @@ struct SciDaVisTextStream
 
     bool nextChar(char &out)
     {
-        if (bufPos >= buf.size()) {
-            buf = input.read(65536);
-            bufPos = 0;
-            if (buf.isEmpty()) {
-                good = false;
-                return false;
-            }
+        if (!peekChar(out)) {
+            good = false;
+            return false;
         }
-        out = buf.at(bufPos++);
+        ++bufPos;
         return true;
     }
 
@@ -194,37 +190,37 @@ struct SciDaVisTextStream
 };
 
 // Number parsing for import. With the default "C" locale the DOT is the decimal separator no
-// matter what the system locale is, and a comma is accepted as a decimal comma as well:
-//   1.5 -> 1.5,  1,5 -> 1.5,  1,234.5 -> 1234.5 (comma = thousands, because a dot is present).
+// matter what the system locale is. A comma is an error: 1,000 may be one or a thousand, and a guess
+// by the digits read 0,25 as 0.25, but 0,125 in the next row as 125.
 // An explicitly chosen locale (German, French, system) is used as is.
-static double parseDotFirst(const QString &text, bool *okOut = nullptr)
+static double parseWithDot(const QString &text, bool *okOut = nullptr)
 {
+    static const QLocale dot = [] {
+        QLocale l = QLocale::c();
+        l.setNumberOptions(l.numberOptions() | QLocale::RejectGroupSeparator);
+        return l;
+    }();
     bool ok = false;
-    // Fast path: plain C-locale number without commas/unicode minus/NBSP
-    double v = QLocale::c().toDouble(text, &ok);
-    if (ok) {
-        if (okOut)
-            *okOut = true;
-        return v;
+    double v = dot.toDouble(text, &ok);
+    if (!ok) {
+        QString t = text.trimmed();
+        t.replace(QChar(0x2212), QLatin1Char('-')); // typographic minus
+        t.remove(QChar(0x00A0));                    // no-break space used as thousands separator
+        v = dot.toDouble(t, &ok);
     }
-    QString t = text.trimmed();
-    if (t.isEmpty()) {
-        if (okOut)
-            *okOut = false;
-        return 0.0;
-    }
-    t.replace(QChar(0x2212), QLatin1Char('-')); // typographic minus
-    t.remove(QChar(0x00A0));                    // no-break space used as thousands separator
-    if (t.contains(QLatin1Char(','))) {
-        if (t.contains(QLatin1Char('.')) || t.count(QLatin1Char(',')) > 1)
-            t.remove(QLatin1Char(','));
-        else
-            t.replace(QLatin1Char(','), QLatin1Char('.'));
-    }
-    v = QLocale::c().toDouble(t, &ok);
     if (okOut)
         *okOut = ok;
     return ok ? v : 0.0;
+}
+
+// a number, if only the commas had a meaning
+static bool isNumberWithComma(const QString &text)
+{
+    if (!text.contains(QLatin1Char(',')))
+        return false;
+    bool ok = false;
+    parseWithDot(QString(text).remove(QLatin1Char(',')), &ok);
+    return ok;
 }
 
 template<class C>
@@ -240,7 +236,7 @@ template<>
 qreal conv<qreal>(const QString &x, const QLocale &loc, bool isC, bool *okOut)
 {
     if (isC)
-        return (qreal)parseDotFirst(x, okOut);
+        return (qreal)parseWithDot(x, okOut);
     bool ok = false;
     double v = loc.toDouble(x, &ok);
     if (okOut)
@@ -257,9 +253,9 @@ struct AP : public std::unique_ptr<T>
 
 template<class C>
 void readCols(QList<Column *> &cols, SciDaVisTextStream &stream, bool readColNames,
-              const QLocale &loc)
+              const QLocale &loc, QStringList &refused)
 {
-    const bool isC = (loc == QLocale::c());
+    const bool isC = loc.language() == QLocale::C; // whatever its number options are
     QStringList row, column_names;
     int i;
     bool eof = false;
@@ -276,8 +272,11 @@ void readCols(QList<Column *> &cols, SciDaVisTextStream &stream, bool readColNam
     auto appendCell = [&](int colIdx, const QString &txt) {
         bool ok = true;
         auto val = conv<typename C::value_type>(txt, loc, isC, &ok);
-        if (!ok)
+        if (!ok) {
             invalid_cells[colIdx].setValue(data[colIdx]->size(), true);
+            if (isC && isNumberWithComma(txt))
+                refused << txt.trimmed();
+        }
         *data[colIdx] << val;
     };
 
@@ -338,10 +337,11 @@ AbstractAspect *AsciiTableImportFilter::importAspect(QIODevice &input)
 
     // build a Table from the gathered data
     QList<Column *> cols;
+    d_refused_numbers.clear();
     if (d_convert_to_numeric)
-        readCols<QVector<qreal>>(cols, stream, d_first_row_names_columns, d_numeric_locale);
+        readCols<QVector<qreal>>(cols, stream, d_first_row_names_columns, d_numeric_locale, d_refused_numbers);
     else
-        readCols<QStringList>(cols, stream, d_first_row_names_columns, d_numeric_locale);
+        readCols<QStringList>(cols, stream, d_first_row_names_columns, d_numeric_locale, d_refused_numbers);
 
     // "# x  y  err" header comment: use it for the column names when the first row is data
     if (!d_first_row_names_columns && !stream.lastComment.isEmpty()) {

@@ -1374,6 +1374,9 @@ private:
     void showSelectionStatistics();
     void appendToJournal(const QString &code);
     bool reloadTable(Table *t, QString *error);
+    QStringList d_refused_numbers; //!< of the last import, see AsciiTableImportFilter::refusedNumbers()
+    static QString refusedNumbersText(const QStringList &numbers);
+    void showRefusedNumbers();
     static QString importSourceJson(const QString &file, const QString &sep, int lines, bool rename, bool strip,
                                     bool simplify, bool numeric, const QLocale &locale);
     QSet<MyWidget *> d_changedWindows; //!< windows changed since the project was saved

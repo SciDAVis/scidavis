@@ -80,6 +80,7 @@ Table::Table(ScriptingEnv *env, const QString &fname, const QString &sep, int ig
     QFile file(fname);
     if (file.open(QIODevice::ReadOnly)) {
         d_future_table = static_cast<future::Table *>(filter.importAspect(file));
+        d_refused_numbers = filter.refusedNumbers();
         if (!d_future_table)
             d_future_table = new future::Table(0, 0, label);
         else

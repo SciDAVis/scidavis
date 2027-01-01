@@ -53,6 +53,8 @@ class Table : public TableView, public scripted
 
 public:
     QPointer<future::Table> d_future_table;
+    //! Numbers with a comma that were not read from the text file of this table (see AsciiTableImportFilter)
+    QStringList d_refused_numbers;
 
   /*  enum ColType {
         Numeric = 0,

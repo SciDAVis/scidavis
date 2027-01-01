@@ -377,6 +377,8 @@ class Matrix::Private
 {
 public:
     Private(Matrix *owner);
+    Private(const Private &) = delete;
+    Private &operator=(const Private &) = delete;
     //! Insert columns before column number 'before'
     /**
      * If 'first' is equal to the current number of columns,

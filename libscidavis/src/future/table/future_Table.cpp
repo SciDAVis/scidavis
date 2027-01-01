@@ -638,23 +638,23 @@ void Table::recalculateSelectedCells()
 
 // The replace...() functions of a column fill empty cells with zeros: cells that were empty before and
 // are not changed by a command must stay empty.
-static QList<int> emptyRows(const Column *col, int first, int last,
+static QList<int> emptyRows(const Column &col, int first, int last,
                             const std::function<bool(int)> &isChanged)
 {
     QList<int> rows;
     for (int row = first; row <= last; row++)
-        if (!isChanged(row) && col->isInvalid(row))
+        if (!isChanged(row) && col.isInvalid(row))
             rows << row;
     return rows;
 }
 
-static void setEmpty(Column *col, const QList<int> &rows)
+static void setEmpty(Column &col, const QList<int> &rows)
 {
     for (int i = 0; i < rows.size();) { // whole intervals: one undo command for each
         int j = i;
         while (j + 1 < rows.size() && rows.at(j + 1) == rows.at(j) + 1)
             j++;
-        col->setInvalid(Interval<int>(rows.at(i), rows.at(j)), true);
+        col.setInvalid(Interval<int>(rows.at(i), rows.at(j)), true);
         i = j + 1;
     }
 }
@@ -674,7 +674,7 @@ void Table::fillSelectedCellsWithRowNumbers()
     beginMacro(tr("%1: fill cells with row numbers").arg(name()));
     foreach (Column *col_ptr, d_view->selectedColumns()) {
         int col = columnIndex(col_ptr);
-        const QList<int> empties = emptyRows(col_ptr, first, last, [&](int row) {
+        const QList<int> empties = emptyRows(*col_ptr, first, last, [&](int row) {
             return d_view->isCellSelected(row, col);
         });
         switch (col_ptr->columnMode()) {
@@ -701,7 +701,7 @@ void Table::fillSelectedCellsWithRowNumbers()
         default:
             continue;
         }
-        setEmpty(col_ptr, empties);
+        setEmpty(*col_ptr, empties);
     }
     endMacro();
     RESET_CURSOR;
@@ -722,7 +722,7 @@ void Table::fillSelectedCellsWithRandomNumbers()
     beginMacro(tr("%1: fill cells with random values").arg(name()));
     foreach (Column *col_ptr, d_view->selectedColumns()) {
         int col = columnIndex(col_ptr);
-        const QList<int> empties = emptyRows(col_ptr, first, last, [&](int row) {
+        const QList<int> empties = emptyRows(*col_ptr, first, last, [&](int row) {
             return d_view->isCellSelected(row, col);
         });
         switch (col_ptr->columnMode()) {
@@ -768,7 +768,7 @@ void Table::fillSelectedCellsWithRandomNumbers()
             break;
         }
         }
-        setEmpty(col_ptr, empties);
+        setEmpty(*col_ptr, empties);
     }
     endMacro();
     RESET_CURSOR;
@@ -916,12 +916,12 @@ void Table::normalizeColumns(QList<Column *> cols)
             if (max == 0.0) // no positive numbers: nothing to divide by
                 continue;
             const QList<int> empties =
-                    emptyRows(col, 0, col->rowCount() - 1, [](int) { return false; });
+                    emptyRows(*col, 0, col->rowCount() - 1, [](int) { return false; });
             QVector<qreal> results(col->rowCount());
             for (int row = 0; row < col->rowCount(); row++)
                 results[row] = col->valueAt(row) / max;
             col->replaceValues(0, results);
-            setEmpty(col, empties);
+            setEmpty(*col, empties);
         }
     }
     endMacro();
@@ -954,7 +954,7 @@ void Table::normalizeSelection()
         foreach (Column *col_ptr, d_view->selectedColumns()) {
             int col = columnIndex(col_ptr);
             if (col_ptr->dataType() == SciDAVis::TypeDouble) {
-                const QList<int> empties = emptyRows(col_ptr, 0, col_ptr->rowCount() - 1,
+                const QList<int> empties = emptyRows(*col_ptr, 0, col_ptr->rowCount() - 1,
                                                      [](int) { return false; });
                 QVector<qreal> results(col_ptr->rowCount());
                 for (int row = 0; row < col_ptr->rowCount(); row++)
@@ -963,7 +963,7 @@ void Table::normalizeSelection()
                     else
                         results[row] = col_ptr->valueAt(row);
                 col_ptr->replaceValues(0, results);
-                setEmpty(col_ptr, empties);
+                setEmpty(*col_ptr, empties);
             }
         }
     }
@@ -2046,79 +2046,41 @@ void Table::sortColumns(Column *leading, QList<Column *> cols, bool ascending)
             }
         };
 
+        // the values in the new order; an empty cell gets 'empty'
+        auto reordered = [&](auto out, const auto &empty, auto valueAt) {
+            out.reserve(rows);
+            for (int dst = 0; dst < rows; ++dst) {
+                const int src = order[dst];
+                const bool inv = (src >= srcRows) || col->isInvalid(src);
+                out.append(inv ? empty : valueAt(src));
+                if (inv) {
+                    if (invStart < 0)
+                        invStart = dst;
+                } else
+                    flushRun(newInvalid, invStart, dst - 1);
+                const bool masked = (src < srcRows) && col->isMasked(src);
+                if (masked) {
+                    if (maskStart < 0)
+                        maskStart = dst;
+                } else
+                    flushRun(newMasked, maskStart, dst - 1);
+            }
+            flushRun(newInvalid, invStart, rows - 1);
+            flushRun(newMasked, maskStart, rows - 1);
+            return out;
+        };
+
         switch (col->dataType()) {
-        case SciDAVis::TypeDouble: {
-            QVector<double> out(rows, 0.0);
-            for (int dst = 0; dst < rows; ++dst) {
-                const int src = order[dst];
-                const bool inv = (src >= srcRows) || col->isInvalid(src);
-                if (!inv)
-                    out[dst] = col->valueAt(src);
-                if (inv) {
-                    if (invStart < 0)
-                        invStart = dst;
-                } else
-                    flushRun(newInvalid, invStart, dst - 1);
-                const bool masked = (src < srcRows) && col->isMasked(src);
-                if (masked) {
-                    if (maskStart < 0)
-                        maskStart = dst;
-                } else
-                    flushRun(newMasked, maskStart, dst - 1);
-            }
-            flushRun(newInvalid, invStart, rows - 1);
-            flushRun(newMasked, maskStart, rows - 1);
-            col->replaceValues(0, out);
+        case SciDAVis::TypeDouble:
+            col->replaceValues(0, reordered(QVector<qreal>(), 0.0, [col](int row) { return col->valueAt(row); }));
             break;
-        }
-        case SciDAVis::TypeQString: {
-            QStringList out;
-            out.reserve(rows);
-            for (int dst = 0; dst < rows; ++dst) {
-                const int src = order[dst];
-                const bool inv = (src >= srcRows) || col->isInvalid(src);
-                out.append(inv ? QString() : col->textAt(src));
-                if (inv) {
-                    if (invStart < 0)
-                        invStart = dst;
-                } else
-                    flushRun(newInvalid, invStart, dst - 1);
-                const bool masked = (src < srcRows) && col->isMasked(src);
-                if (masked) {
-                    if (maskStart < 0)
-                        maskStart = dst;
-                } else
-                    flushRun(newMasked, maskStart, dst - 1);
-            }
-            flushRun(newInvalid, invStart, rows - 1);
-            flushRun(newMasked, maskStart, rows - 1);
-            col->replaceTexts(0, out);
+        case SciDAVis::TypeQString:
+            col->replaceTexts(0, reordered(QStringList(), QString(), [col](int row) { return col->textAt(row); }));
             break;
-        }
-        case SciDAVis::TypeQDateTime: {
-            QList<QDateTime> out;
-            out.reserve(rows);
-            for (int dst = 0; dst < rows; ++dst) {
-                const int src = order[dst];
-                const bool inv = (src >= srcRows) || col->isInvalid(src);
-                out.append(inv ? QDateTime() : col->dateTimeAt(src));
-                if (inv) {
-                    if (invStart < 0)
-                        invStart = dst;
-                } else
-                    flushRun(newInvalid, invStart, dst - 1);
-                const bool masked = (src < srcRows) && col->isMasked(src);
-                if (masked) {
-                    if (maskStart < 0)
-                        maskStart = dst;
-                } else
-                    flushRun(newMasked, maskStart, dst - 1);
-            }
-            flushRun(newInvalid, invStart, rows - 1);
-            flushRun(newMasked, maskStart, rows - 1);
-            col->replaceDateTimes(0, out);
+        case SciDAVis::TypeQDateTime:
+            col->replaceDateTimes(
+                    0, reordered(QList<QDateTime>(), QDateTime(), [col](int row) { return col->dateTimeAt(row); }));
             break;
-        }
         }
 
         if (!col->invalidIntervals().isEmpty() || !newInvalid.intervals().isEmpty()) {

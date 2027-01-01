@@ -69,9 +69,7 @@ private:
 public:
     virtual QString textAt(int row) const
     {
-        if (!d_inputs.value(0))
-            return QString();
-        if (d_inputs.value(0)->isInvalid(row)) // an empty cell may keep an old date
+        if (!d_inputs.value(0) || d_inputs.value(0)->isInvalid(row)) // an empty cell may keep an old date
             return QString();
         QDateTime input_value = d_inputs.value(0)->dateTimeAt(row);
         if (!input_value.date().isValid() && input_value.time().isValid())

@@ -219,6 +219,23 @@ def tests():
         open(p, "w").write("x,y\n7,70\n8,80\n")
         sp.reload_table("Linked")
         check("reload: a shorter file", list(t.col("y")) == [70, 80] and list(t.col("z")) == [140, 160], t.array().tolist())
+        c = tmpfile("commas.txt")
+        open(c, "w").write("x;y\n1;2.5\n")
+        slot("setJournalEnabled", QtCore.Q_ARG(bool, False))
+        u = sp.import_table("Commas", json.dumps(dict(json.loads(src), file=c, separator=";")))
+        open(c, "w").write("x;y\n1;2,5\n2;0,125\n")
+        said = []
+
+        def message():
+            d = QtWidgets.QApplication.activeModalWidget()
+            if d:
+                said.append(d.text())
+                d.accept()
+        QtCore.QTimer.singleShot(300, message)
+        slot("reloadTableByName", QtCore.Q_ARG(str, "Commas"))
+        check("reload: numbers with a comma cannot be read, the table is not changed",
+              u.array().tolist() == [[1, 2.5]] and len(said) == 1 and "2,5" in said[0], (u.array().tolist(), said))
+        slot("setJournalEnabled", QtCore.Q_ARG(bool, True))
         t.column(0).setPlotDesignation("X")
         open(p, "w").write("x,y\n" + "".join("%g,%g\n" % (x, 3 + 2 * x + (-1) ** x * .1) for x in range(1, 9)))
         sp.reload_table("Linked")

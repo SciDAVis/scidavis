@@ -98,7 +98,11 @@ public:
     ACCESSOR(QLocale, numeric_locale);
     Q_PROPERTY(QLocale numeric_locale READ numeric_locale WRITE set_numeric_locale)
 
+    //! Numbers with a comma that the last import left out, because the dot is the decimal separator
+    const QStringList &refusedNumbers() const { return d_refused_numbers; }
+
 private:
+    QStringList d_refused_numbers;
     int d_ignored_lines;
     QString d_separator;
     bool d_first_row_names_columns;

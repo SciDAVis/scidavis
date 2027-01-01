@@ -1,6 +1,8 @@
 # SciDAVis changelog (main changes)
 
 === Unreleased ===
+- Import of text files with the default decimal separator: a number with a comma is left empty and a message tells about it; for files with decimal commas choose "Decimal Separators" in the import window. The program guessed before: `0,25` was read as 0.25, but `0,125` in the same column as 125. Reloading such a file does not change the table.
+- Fixes: "Convert to Table", "Convert to Matrix" and the choice of another matrix for a 3D plot check the kind of the window in front.
 - Fixes: a curve keeps its place among the others when its kind is changed: before, the legend, the removal by name and the list of the curves for the analysis could take another curve.
 - Fixes: Add/Remove Curves: matrices stay in the list after "Show current folder only"; of two curves with one name the chosen one is removed.
 - Fixes: Integrate: the limits can be expressions (`1+1` was taken as 0), `min` and `max` work at once.

@@ -159,6 +159,13 @@ def tests():
         check("matrix to table", len(t) == 1 and [[t[0].cell(c, r) for c in (1, 2, 3)] for r in (1, 2)] == rows, t)
         n = new_windows(lambda: command(t[0], "Convert to Matrix"), "Matrix")
         check("table to matrix", len(n) == 1 and values(n[0]) == rows, n and values(n[0]))
+        for w, slot in ((t[0], "convertMatrixToTable"), (m, "convertTableToMatrix")):
+            activate(w)
+            check(slot + "() with a window of another kind does nothing", not new_windows(lambda: call(slot)))
+        for w in (m, t[0]):                                     # not a 3D plot
+            activate(w)
+            got = drive(lambda: call("change3DMatrix"), lambda d: (d.windowTitle(), d.reject()))
+            check("the choice of a matrix with a %s in front: no crash" % w.metaObject().className(), got[0][0] == "Choose matrix to plot", got)
 
     clipboard(old)
 

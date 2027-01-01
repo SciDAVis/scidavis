@@ -244,7 +244,7 @@ public:
     static void setDefaultColumnWidth(int width) { default_column_width = width; }
     //! The text file the table was imported from and its format (JSON, see
     //! ApplicationWindow::reloadFromFile()); empty: not imported
-    QString importSource() const { return d_import_source; }
+    const QString &importSource() const { return d_import_source; }
     void setImportSource(const QString &json) { d_import_source = json; }
 
 private:

@@ -94,8 +94,27 @@ def tests():
         german = write("german.txt", "1.234,5;-0,25\n2;3\n")
         t = imported(german, separator=";", decimal=2)[0]
         check("1.234,5 of Germany", values(t) == [[1234.5, -0.25], [2, 3]], values(t))
-        t = imported(write("comma.txt", "1,5;-0,25\n2;3\n"), separator=";", decimal=1)[0]
-        check("a decimal comma without asking", values(t) == [[1.5, -0.25], [2, 3]], values(t))
+        # 0,25 was read as 0.25, but 0,125 in the next row as 125
+        commas = write("comma.txt", "0,25;1\n0,125;1,000\n1.5;\u22122\n3;text\n1,234.5;1\u00a0000\n")
+        t = imported(commas, separator=";", decimal=1)[0]
+        check("the dot is the separator: a number with a comma is left empty, not guessed",
+              cells(t) == [["", "1"], ["", ""], ["1.5", "-2"], ["3", ""], ["", "1000"]], cells(t))
+        check("a message says how many and which", len(boxes) == 1 and ": 4," in boxes[0] and "0,25" in boxes[0]
+              and "Decimal Separators" in boxes[0], boxes)
+        for k in (2, 3):
+            t = imported(write("comma%d.txt" % k, "0,25;1\n0,125;1,000\n"), separator=";", decimal=k)[0]
+            check("the comma is chosen (%d): all numbers are read, no message" % k,
+                  values(t) == [[0.25, 1], [0.125, 1]] and not boxes, (values(t), boxes))
+        t = imported(write("words.txt", "a,b;1\n,;2\n"), separator=";", decimal=1)[0]
+        check("a text with a comma is no number: no message", cells(t) == [["", "1"], ["", "2"]] and not boxes, (cells(t), boxes))
+        t = table("IntoComma", [1, 2], [3, 4])
+        activate(t)
+        imported(write("comma4.txt", "0,125;7\n"), mode="New Rows", separator=";", decimal=1)
+        check("the same for rows that are added to a table", cells(t) == [["1", "3"], ["2", "4"], ["", "7"]] and len(boxes) == 1, (cells(t), boxes))
+        imported(write("recent.txt", "x\n0,125\n1\n"))
+        recent = [a for a in M.app.findChildren(QtGui.QAction) if str(a.data() or "").endswith("recent.txt")]
+        new = new_windows(lambda: drive(lambda: recent[0].trigger())) if recent else []
+        check("recent data: the message too", len(new) == 1 and len(boxes) == 1, (recent, new, boxes))
         shown = []
 
         def look(d):

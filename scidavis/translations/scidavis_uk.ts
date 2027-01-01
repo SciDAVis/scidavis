@@ -4294,6 +4294,10 @@ Are you sure you want to continue?</source>
         <translation>З %1 не прочитано даних; таблицю не змінено.</translation>
     </message>
     <message>
+        <source>Numbers with a comma were not read: %1, the first is %2. A comma can separate decimals or thousands. Import the file again and choose the right &quot;%3&quot;.</source>
+        <translation>Числа з комою не прочитано: %1, перше — %2. Кома може відокремлювати десяткові знаки або тисячі. Імпортуйте файл ще раз і виберіть потрібне значення поля «%3».</translation>
+    </message>
+    <message>
         <source>The file has %1 columns, but the table has only %2 without formulas; the table is not changed.</source>
         <translation>Файл має %1 стовпців, а таблиця лише %2 без формул; таблицю не змінено.</translation>
     </message>
